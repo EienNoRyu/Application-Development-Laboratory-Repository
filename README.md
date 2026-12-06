@@ -1,18 +1,18 @@
-# Dev-Repo — Multi-Application Development & LBBDSA Testing Laboratory
+# Application-Development-Laboratory-Repository
 
 ![Scope](https://img.shields.io/badge/scope-Multi--App%20Dev%20%26%20Testing%20Lab-6f42c1?style=for-the-badge)
 ![Runners](https://img.shields.io/badge/CI%2FCD-Windows%20%26%20Linux%20VMs-0078d4?style=for-the-badge)
 ![Methodology](https://img.shields.io/badge/audit-LBBDSA%20(Programmatic%20%2B%20Visual)-2ea44f?style=for-the-badge)
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=for-the-badge)
-![qBittorrent LBBDSA](https://img.shields.io/github/actions/workflow/status/EienNoRyu/Dev-Repo/qbt_windows_lbbdsa.yml?branch=Master&label=qBittorrent%20VM%20LBBDSA&style=for-the-badge)
+![qBittorrent LBBDSA](https://img.shields.io/github/actions/workflow/status/EienNoRyu/Application-Development-Laboratory-Repository/qbt_windows_lbbdsa.yml?branch=Master&label=qBittorrent%20VM%20LBBDSA&style=for-the-badge)
 
-A centralized, general-purpose **development, prototyping, and automated Windows/Linux VM testing laboratory** for tools, plugins, scripts, and applications in development that do not belong to a standalone single-purpose repository.
+A centralized, general-purpose **Application Development Laboratory** for prototyping, testing, and verifying tools, plugins, scripts, and applications in development that do not belong to a standalone single-purpose repository — powered by automated **Windows & Linux VM CI/CD** and **LBBDSA** (Loop-Based Biphasic Dual-System Audit).
 
 ## Lab Architecture
 
 ```mermaid
 flowchart TB
-    ROOT["Dev-Repo (Master Hub)"] --> APPS["apps/ (Isolated App Modules)"]
+    ROOT["Application-Development-Laboratory-Repository (Master)"] --> APPS["apps/ (Isolated App Modules)"]
     ROOT --> WF[".github/workflows/ (Path-Scoped CI/CD)"]
     APPS --> MOD1["apps/qbittorrent-nyaasi-anilist/"]
     APPS --> MODN["apps/<future-app-in-dev>/"]

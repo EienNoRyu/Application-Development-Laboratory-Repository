@@ -1,4 +1,4 @@
-# Contributing to Dev-Repo
+# Contributing to Application-Development-Laboratory-Repository
 
 1. Place every new uncategorized project or experiment inside its own isolated directory: `apps/<app-slug>/`.
 2. Add a dedicated path-scoped workflow under `.github/workflows/<app>_lbbdsa.yml` targeting `apps/<app-slug>/**` so unrelated apps do not trigger each other's builds.

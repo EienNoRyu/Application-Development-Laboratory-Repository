@@ -324,8 +324,8 @@ def main():
 
     # 5. A01-A07 Fail-Fast qBittorrent UI Alarm System Tests (all 7 triggers verified)
     alarm_tests = {}
-    orig_pp = nyaasi.prettyPrinter
-    orig_ret = nyaasi.retrieve_url
+    orig_pp = getattr(nyaasi, "prettyPrinter", None)
+    orig_ret = getattr(nyaasi, "retrieve_url", None)
     orig_load = nyaasi._load_anilist_titles_for_search
     eng = nyaasi.nyaasi()
 

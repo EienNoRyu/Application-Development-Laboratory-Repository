@@ -29,7 +29,7 @@ flowchart TB
 
 | Module Path | Description | Workflow | Permanent Cache Branches |
 | :--- | :--- | :--- | :--- |
-| [`apps/qbittorrent-nyaasi-anilist/`](apps/qbittorrent-nyaasi-anilist/) | Nyaa.si + AniList qBittorrent search plugin (`v3.4`, single-word exact-match & 3-edge-case hardened matcher) | `qbt_windows_lbbdsa.yml` | `qbt-install-cache`, `qbt-settings-cache`, `qbt-lbbdsa-logs` |
+| [`apps/qbittorrent-nyaasi-anilist/`](apps/qbittorrent-nyaasi-anilist/) | Nyaa.si + AniList qBittorrent search plugin (`v3.5`, single-word exact-match & 3-edge-case hardened matcher) | `qbt_windows_lbbdsa.yml` | `qbt-install-cache`, `qbt-settings-cache`, `qbt-lbbdsa-logs` |
 
 ## Branch & Cache Conventions
 

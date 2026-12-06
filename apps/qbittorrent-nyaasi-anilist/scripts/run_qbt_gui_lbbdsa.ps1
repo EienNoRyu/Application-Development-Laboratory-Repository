@@ -94,6 +94,8 @@ try {
     Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 30-11-2026" 18 (Join-Path $OutDir "03_qbt_7day_with_al.png")
     Run-QbtSearch $hwnd "judas | ember | asw 1080p -al -f 06-12-2026 -t 01-11-2026" 16 (Join-Path $OutDir "04_qbt_judas_ember_asw_al.png")
     Run-QbtSearch $hwnd "subsplease 1080p -al -f 05-11-2026 -t 01-11-2026" 18 (Join-Path $OutDir "05_qbt_deep_30d_bisect_al.png")
+    # Live Fail-Fast UI Alarm visual proof inside real Windows qBittorrent v5.3.1
+    Run-QbtSearch $hwnd "subsplease 1080p -f 99-99-2026" 6 (Join-Path $OutDir "06_qbt_alarm_invalid_date.png")
 }
 finally {
     Write-Host "[GUI] Executing strict process-tree teardown (taskkill /F /T /IM qbittorrent.exe)..."

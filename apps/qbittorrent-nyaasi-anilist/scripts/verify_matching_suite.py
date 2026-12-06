@@ -240,8 +240,9 @@ def main():
             ("S06_judas_ember_asw", "S06_judas_ember_asw_no_al", "S06_judas_ember_asw_with_al"),
         ]
         for pname, k_off, k_on in pairs:
-            s_off = set(by_key[k_off]["names"])
-            s_on = set(by_key[k_on]["names"])
+            s_off = {n for n in by_key[k_off]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")}
+            s_on = {n for n in by_key[k_on]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")}
+            advisory_rows = [n for n in by_key[k_on]["names"] if n.startswith("!!! [NYAASI ") or n.startswith("!!! [ACTION REQUIRED")]
             subset_ok = s_on.issubset(s_off) if s_off else True
             # Annotate every matched item with its exact trigger term
             matched_details = []
@@ -296,6 +297,7 @@ def main():
                 "with_al_count": len(s_on),
                 "skipped_count": len(skipped_list),
                 "strict_subset": subset_ok,
+                "advisory_rows": advisory_rows,
                 "matched_items": matched_details,
                 "near_misses_65_to_89": near_misses,
                 "token_overlap_suspects": token_overlap_suspects[:30],
@@ -320,8 +322,109 @@ def main():
         if ranma_leaks or jojo_leaks or not magic_bili:
             live_ok = False
 
+    # 5. A01-A07 Fail-Fast qBittorrent UI Alarm System Tests (all 7 triggers verified)
+    alarm_tests = {}
+    orig_pp = nyaasi.prettyPrinter
+    orig_ret = nyaasi.retrieve_url
+    orig_load = nyaasi._load_anilist_titles_for_search
+    eng = nyaasi.nyaasi()
+
+    def _run_with_mocks(query_str, mock_ret=None, mock_load=None):
+        emitted = []
+        fetch_calls = []
+        nyaasi.prettyPrinter = lambda item: emitted.append(dict(item))
+        if mock_ret is not None:
+            def _wrapped_ret(u_arg):
+                fetch_calls.append(u_arg)
+                return mock_ret(u_arg)
+            nyaasi.retrieve_url = _wrapped_ret
+        else:
+            def _wrapped_ret(u_arg):
+                fetch_calls.append(u_arg)
+                return orig_ret(u_arg)
+            nyaasi.retrieve_url = _wrapped_ret
+        if mock_load is not None:
+            nyaasi._load_anilist_titles_for_search = mock_load
+        try:
+            eng.search(query_str)
+        finally:
+            nyaasi.prettyPrinter = orig_pp
+            nyaasi.retrieve_url = orig_ret
+            nyaasi._load_anilist_titles_for_search = orig_load
+        return emitted, fetch_calls
+
+    # A01: Missing AniList auth/cache -> 0 network fetches + big alarm
+    def _mock_missing_al():
+        nyaasi._LAST_ANILIST_LOAD_STATUS.update({"state": "missing_auth_or_cache", "message": "No auth"})
+        return {}
+    em1, fc1 = _run_with_mocks("subsplease 1080p -al", mock_ret=lambda u: "", mock_load=_mock_missing_al)
+    alarm_tests["A01_anilist_auth_or_cache_missing"] = {
+        "passed": len(fc1) == 0 and any("ANILIST_AUTH_OR_CACHE_MISSING" in r["name"] for r in em1) and any("ACTION REQUIRED" in r["name"] for r in em1),
+        "fetch_calls": len(fc1), "emitted_names": [r["name"] for r in em1],
+    }
+
+    # A02: AniList API outage with no cache -> 0 network fetches + big alarm
+    def _mock_api_err():
+        nyaasi._LAST_ANILIST_LOAD_STATUS.update({"state": "api_error", "message": "HTTP 429 Too Many Requests"})
+        return {}
+    em2, fc2 = _run_with_mocks("subsplease 1080p -al", mock_ret=lambda u: "", mock_load=_mock_api_err)
+    alarm_tests["A02_anilist_api_outage_or_ratelimit"] = {
+        "passed": len(fc2) == 0 and any("ANILIST_API_OUTAGE_OR_RATELIMIT" in r["name"] for r in em2),
+        "fetch_calls": len(fc2), "emitted_names": [r["name"] for r in em2],
+    }
+
+    # A03: Nyaa.si HTTP 429 / outage -> halts fetching + big alarm
+    def _mock_nyaa_429(u_arg):
+        raise RuntimeError("HTTP Error 429: Too Many Requests")
+    em3, fc3 = _run_with_mocks("subsplease 1080p", mock_ret=_mock_nyaa_429)
+    alarm_tests["A03_nyaa_outage_or_ratelimit"] = {
+        "passed": any("NYAA_OUTAGE_OR_RATELIMIT" in r["name"] for r in em3) and any("ACTION REQUIRED" in r["name"] for r in em3),
+        "fetch_calls": len(fc3), "emitted_names": [r["name"] for r in em3],
+    }
+
+    # A04: Nyaa.si HTML schema redesign & Cloudflare challenge -> halts immediately + big alarm
+    fake_redesign = "<html><body><div class='new-redesign'>" + ("x" * 2000) + "</div></body></html>"
+    em4a, fc4a = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: fake_redesign)
+    fake_cf = "<html><head><title>Just a moment...</title></head><body>Cloudflare cf-browser-verification</body></html>"
+    em4b, fc4b = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: fake_cf)
+    alarm_tests["A04_nyaa_html_schema_and_cloudflare"] = {
+        "passed": any("NYAA_HTML_SCHEMA_CHANGED" in r["name"] for r in em4a) and any("NYAA_OUTAGE_OR_RATELIMIT" in r["name"] for r in em4b),
+        "redesign_names": [r["name"] for r in em4a], "cf_names": [r["name"] for r in em4b],
+    }
+
+    # A05: Malformed date filter (-f 99-99-2026) -> 0 network fetches + big alarm
+    em5, fc5 = _run_with_mocks("subsplease 1080p -f 99-99-2026", mock_ret=lambda u: "")
+    alarm_tests["A05_invalid_date_filter"] = {
+        "passed": len(fc5) == 0 and any("INVALID_DATE_FILTER" in r["name"] for r in em5) and any("99-99-2026" in r["name"] for r in em5),
+        "fetch_calls": len(fc5), "emitted_names": [r["name"] for r in em5],
+    }
+
+    # A06: Un-added franchise season advisory (Cyberpunk Edgerunners Season 2)
+    blk_s, blk_t = matcher.detect_season_blocked_franchise("[Judas] Cyberpunk Edgerunners (Season 2) [1080p][HEVC x265 10bit] (Batch)")
+    alarm_tests["A06_unadded_new_season_advisory"] = {
+        "passed": (blk_s == 2 and "cyberpunk" in blk_t),
+        "detected_season": blk_s, "detected_franchise": blk_t,
+    }
+
+    # A07: Unexpected runtime exception top-level fail-safe -> emits alarm, never crashes uncaught
+    orig_impl = eng._search_impl
+    def _boom(w, cat="all"):
+        raise ZeroDivisionError("synthetic_crash_test")
+    eng._search_impl = _boom
+    try:
+        em7, _ = _run_with_mocks("subsplease 1080p")
+    finally:
+        eng._search_impl = orig_impl
+    alarm_tests["A07_unexpected_runtime_exception"] = {
+        "passed": any("UNEXPECTED_RUNTIME_EXCEPTION" in r["name"] for r in em7) and any("ZeroDivisionError" in r["name"] for r in em7),
+        "emitted_names": [r["name"] for r in em7],
+    }
+
+    report["alarm_system_tests"] = alarm_tests
+    all_alarms_ok = all(v["passed"] for v in alarm_tests.values())
+
     all_unit_ok = all(v["passed"] for v in u.values())
-    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok)
+    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok)
 
     with open(out_report, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)

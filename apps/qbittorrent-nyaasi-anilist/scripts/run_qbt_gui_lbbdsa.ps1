@@ -40,6 +40,27 @@ function Capture-Screen([string]$Path) {
     Write-Host "[GUI] Saved screenshot: $Path ($($bounds.Width)x$($bounds.Height))"
 }
 
+function Run-QbtSearch([IntPtr]$Hwnd, [string]$Query, [int]$WaitSec, [string]$OutPng) {
+    [Win32Helper]::SetForegroundWindow($Hwnd) | Out-Null
+    [Win32Helper]::LeftClick(280, 132)
+    Start-Sleep -Milliseconds 350
+    [System.Windows.Forms.Clipboard]::SetText($Query)
+    [System.Windows.Forms.SendKeys]::SendWait("^a")
+    Start-Sleep -Milliseconds 150
+    [System.Windows.Forms.SendKeys]::SendWait("^v")
+    Start-Sleep -Milliseconds 250
+    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    Write-Host "[GUI] Submitted: $Query (waiting ${WaitSec}s)..."
+    Start-Sleep -Seconds $WaitSec
+    # Switch "Search in:" dropdown at (425, 206) from "Torrent names only" -> "Everywhere" so all rows are visible!
+    [Win32Helper]::SetForegroundWindow($Hwnd) | Out-Null
+    [Win32Helper]::LeftClick(425, 206)
+    Start-Sleep -Milliseconds 300
+    [System.Windows.Forms.SendKeys]::SendWait("{DOWN}{ENTER}")
+    Start-Sleep -Seconds 1
+    Capture-Screen $OutPng
+}
+
 Write-Host "[GUI] Launching portable Windows qBittorrent: $QbtExe"
 $proc = Start-Process -FilePath $QbtExe -PassThru
 
@@ -61,43 +82,18 @@ try {
     [Win32Helper]::ShowWindow($hwnd, 3) | Out-Null
     [Win32Helper]::SetForegroundWindow($hwnd) | Out-Null
     Start-Sleep -Seconds 4
-
-    # Screenshot 1: Initial main window
     Capture-Screen (Join-Path $OutDir "01_qbt_main_window.png")
 
-    # Click the "Search" tab directly at (x=152, y=100) on the 1024x768 maximized window
+    # Click the "Search" tab directly at (152, 100)
     [Win32Helper]::SetForegroundWindow($hwnd) | Out-Null
     [Win32Helper]::LeftClick(152, 100)
     Start-Sleep -Seconds 2
 
-    # Click the Search query input box at (x=280, y=132)
-    [Win32Helper]::LeftClick(280, 132)
-    Start-Sleep -Milliseconds 400
-
-    # Run Complex Query 1 (No -al): erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026
-    [System.Windows.Forms.Clipboard]::SetText("erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026")
-    [System.Windows.Forms.SendKeys]::SendWait("^a")
-    Start-Sleep -Milliseconds 200
-    [System.Windows.Forms.SendKeys]::SendWait("^v")
-    Start-Sleep -Milliseconds 300
-    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Write-Host "[GUI] Submitted Query 1 (no -al) on Search tab; waiting 12s for live Nyaa.si results..."
-    Start-Sleep -Seconds 12
-    Capture-Screen (Join-Path $OutDir "02_qbt_search_no_al.png")
-
-    # Click Search input box again at (x=280, y=132) and run Complex Query 2 (With -al)
-    [Win32Helper]::SetForegroundWindow($hwnd) | Out-Null
-    [Win32Helper]::LeftClick(280, 132)
-    Start-Sleep -Milliseconds 400
-    [System.Windows.Forms.Clipboard]::SetText("erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 05-12-2026")
-    [System.Windows.Forms.SendKeys]::SendWait("^a")
-    Start-Sleep -Milliseconds 200
-    [System.Windows.Forms.SendKeys]::SendWait("^v")
-    Start-Sleep -Milliseconds 300
-    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Write-Host "[GUI] Submitted Query 2 (with -al) on Search tab; waiting 14s for live AniList-filtered results..."
-    Start-Sleep -Seconds 14
-    Capture-Screen (Join-Path $OutDir "03_qbt_search_with_al.png")
+    # 4 Complex Live Stress Searches inside real Windows qBittorrent v5.3.1 GUI
+    Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 30-11-2026" 16 (Join-Path $OutDir "02_qbt_7day_no_al.png")
+    Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 30-11-2026" 18 (Join-Path $OutDir "03_qbt_7day_with_al.png")
+    Run-QbtSearch $hwnd "judas | ember | asw 1080p -al -f 06-12-2026 -t 01-11-2026" 16 (Join-Path $OutDir "04_qbt_judas_ember_asw_al.png")
+    Run-QbtSearch $hwnd "subsplease 1080p -al -f 05-11-2026 -t 01-11-2026" 18 (Join-Path $OutDir "05_qbt_deep_30d_bisect_al.png")
 }
 finally {
     Write-Host "[GUI] Executing strict process-tree teardown (taskkill /F /T /IM qbittorrent.exe)..."

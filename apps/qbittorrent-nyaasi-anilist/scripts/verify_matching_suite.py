@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Programmatic LBBDSA verification suite for nyaasi.py v3.2 on Windows qBittorrent."""
+"""12-Scenario Absolute-Limit Stress Test & Programmatic LBBDSA Suite for nyaasi.py."""
 
-import io
+import concurrent.futures
 import json
 import os
 import subprocess
 import sys
 import time
+import urllib.parse
 
 
-def run_nova2_query(nova2_path, engines_dir, query):
-    """Run a real search through qBittorrent's native nova2.py engine."""
+def run_nova2_query(nova2_path, engines_dir, query, timeout_sec=180):
+    """Run a real live search through qBittorrent's native nova2.py engine."""
     cmd = [sys.executable, nova2_path, "nyaasi", "all", query]
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -23,7 +24,7 @@ def run_nova2_query(nova2_path, engines_dir, query):
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=120,
+        timeout=timeout_sec,
         env=env,
     )
     elapsed = time.time() - t0
@@ -34,8 +35,9 @@ def run_nova2_query(nova2_path, engines_dir, query):
             if len(parts) >= 2:
                 rows.append({
                     "link": parts[0].strip(),
-                    "name": parts[1].strip(),
-                    "raw": line.strip(),
+                    "name": urllib.parse.unquote(parts[1].strip()),
+                    "size": parts[2].strip() if len(parts) > 2 else "",
+                    "pub_date": parts[7].strip() if len(parts) > 7 else "",
                 })
     return {
         "query": query,
@@ -48,15 +50,15 @@ def run_nova2_query(nova2_path, engines_dir, query):
 
 
 def main():
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    app_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     engines_dir = os.environ.get("QBT_ENGINES_DIR", "")
     nova2_path = os.environ.get("QBT_NOVA2_PATH", "")
-    out_report = os.environ.get("LBBDSA_REPORT_PATH", os.path.join(repo_root, "lbbdsa_programmatic_report.json"))
+    out_report = os.environ.get("LBBDSA_REPORT_PATH", os.path.join(app_root, "lbbdsa_programmatic_report.json"))
 
     if engines_dir and os.path.isdir(engines_dir):
         sys.path.insert(0, engines_dir)
     else:
-        sys.path.insert(0, repo_root)
+        sys.path.insert(0, app_root)
 
     import nyaasi
 
@@ -64,24 +66,24 @@ def main():
         "plugin_version": getattr(nyaasi, "_ANILIST_USER_AGENT", "unknown"),
         "python_version": sys.version,
         "platform": sys.platform,
-        "engines_dir": engines_dir,
-        "nova2_path": nova2_path,
         "deterministic_replay": {},
         "edge_case_unit_tests": {},
-        "live_nova2_searches": [],
+        "adversarial_and_concurrency": {},
+        "live_stress_searches": [],
+        "live_pair_audits": {},
         "all_passed": False,
     }
 
-    # 1. Deterministic 170-torrent replay (2026-12-05 + 2026-12-06)
-    with open(os.path.join(repo_root, "test_data", "nyaasi_anilist_cache.json"), encoding="utf-8") as f:
+    with open(os.path.join(app_root, "test_data", "nyaasi_anilist_cache.json"), encoding="utf-8") as f:
         cache = json.load(f)
-    with open(os.path.join(repo_root, "test_data", "logged_torrents_2026_12_05_06.json"), encoding="utf-8") as f:
+    with open(os.path.join(app_root, "test_data", "logged_torrents_2026_12_05_06.json"), encoding="utf-8") as f:
         gt = json.load(f)
 
     t0 = time.time()
     matcher = nyaasi.AniListTitleMatcher(cache)
     build_ms = round((time.time() - t0) * 1000, 1)
 
+    # 1. Deterministic 170-torrent replay (2026-12-05 + 2026-12-06)
     t1 = time.time()
     failures = []
     match_cnt = 0
@@ -95,144 +97,194 @@ def main():
             skip_cnt += 1
         if actual != item["expected"]:
             failures.append({
-                "day": item["day"],
-                "name": item["name"],
-                "expected": item["expected"],
-                "actual": actual,
-                "score": sc,
-                "term": term,
+                "day": item["day"], "name": item["name"],
+                "expected": item["expected"], "actual": actual,
+                "score": sc, "term": term,
             })
-    replay_ms = round((time.time() - t1) * 1000, 1)
-
     report["deterministic_replay"] = {
-        "total": len(gt),
-        "matches": match_cnt,
-        "skips": skip_cnt,
-        "failures": failures,
-        "passed": len(failures) == 0,
-        "matcher_build_ms": build_ms,
-        "replay_ms": replay_ms,
+        "total": len(gt), "matches": match_cnt, "skips": skip_cnt,
+        "failures": failures, "passed": len(failures) == 0,
+        "matcher_build_ms": build_ms, "replay_ms": round((time.time() - t1) * 1000, 1),
     }
 
-    # 2. All 3 Edge-Case Defense Unit Tests
-    unit_results = {}
+    # 2. S07-S09 Edge-Case & Adversarial Unit Tests
+    u = {}
+    sc_mrm, t_mrm = matcher.match_details("[ToonsHub] Magic Repo Man S01E10 1080p BILI WEB-DL AAC2.0 H.265 (Multi-Subs)")
+    u["S07_colon_prefix_magic_repo_man"] = {"passed": sc_mrm == 100.0, "score": sc_mrm, "term": t_mrm}
 
-    # Edge Case 1A: Colon-prefix extraction (Magic Repo Man BILI H.265)
-    sc_mrm, term_mrm = matcher.match_details("[ToonsHub] Magic Repo Man S01E10 1080p BILI WEB-DL AAC2.0 H.265 (Multi-Subs)")
-    unit_results["edge1_colon_prefix_magic_repo_man"] = {
-        "passed": sc_mrm == 100.0,
-        "score": sc_mrm,
-        "term": term_mrm,
-    }
-
-    # Edge Case 1B: User-defined ANILIST_CUSTOM_ALIASES
     m_alias = nyaasi.AniListTitleMatcher(cache, custom_aliases=("BrandNewShorthandX",))
-    sc_al, term_al = m_alias.match_details("[SubsPlease] BrandNewShorthandX - 01 (1080p) [ABCDEF12].mkv")
-    unit_results["edge1_custom_alias_override"] = {
-        "passed": sc_al == 100.0,
-        "score": sc_al,
-        "term": term_al,
-    }
+    sc_al, t_al = m_alias.match_details("[SubsPlease] BrandNewShorthandX - 01 (1080p) [ABCDEF12].mkv")
+    u["S07_custom_alias_override"] = {"passed": sc_al == 100.0, "score": sc_al, "term": t_al}
 
-    # Edge Case 2A: Multi-season franchise guard (JoJo Steel Ball Run blocked against COMPLETED S1)
     sc_jj1, _ = matcher.match_details("[Erai-raws] JoJo no Kimyou na Bouken: Steel Ball Run - 12 [1080p NF WEB-DL AVC AAC][MultiSub][26992A95]")
     sc_jj2, _ = matcher.match_details("[ToonsHub] JoJos Bizarre Adventure S06E12 1080p NF WEB-DL MULTi AAC2.0 H.264 (JoJo no Kimyou na Bouken: Steel Ball Run, Multi-Audio, Multi-Subs)")
-    unit_results["edge2_multi_season_franchise_guard_jojo"] = {
-        "passed": sc_jj1 < 90.0 and sc_jj2 < 90.0,
-        "erai_score": sc_jj1,
-        "toonshub_score": sc_jj2,
+    sc_tr4, _ = matcher.match_details("[ToonsHub] Tokyo Revengers S04E10 1080p UNCENSORED DSNP WEB-DL MULTi AAC2.0 H.264 (Multi-Audio, Multi-Subs)")
+    u["S07_multi_season_franchise_guard"] = {
+        "passed": sc_jj1 < 90.0 and sc_jj2 < 90.0 and sc_tr4 < 90.0,
+        "jojo_erai": sc_jj1, "jojo_toonshub": sc_jj2, "tokyo_revengers_s04": sc_tr4,
     }
 
-    # Edge Case 2B: Multi-season CURRENT shows STILL match (Apothecary Diaries S03 + Classroom of the Elite S04)
     sc_ap, _ = matcher.match_details("[ToonsHub] The Apothecary Diaries S03E10 1080p CR WEB-DL AAC2.0 H.264 (Kusuriya no Hitorigoto, Multi-Subs)")
     sc_cote, _ = matcher.match_details("[ToonsHub] Classroom of the Elite S04E04 1080p CR WEB-DL MULTi DDP2.0 H.264 (Youkoso Jitsuryoku Shijou Shugi no Kyoushitsu e, Multi-Audio, Multi-Subs)")
-    unit_results["edge2_current_multi_season_preserved"] = {
-        "passed": sc_ap == 100.0 and sc_cote == 100.0,
-        "apothecary_score": sc_ap,
-        "cote_score": sc_cote,
-    }
+    u["S07_current_multi_season_preserved"] = {"passed": sc_ap == 100.0 and sc_cote == 100.0, "apothecary": sc_ap, "cote": sc_cote}
 
-    # Edge Case 3A: Dirty community synonym sanitizer ("2" in CØDE:BREAKER OVA cannot match Ranma 1/2)
     sc_ranma, _ = matcher.match_details("[Erai-raws] Ranma 1/2 (2024) 3rd Season - 10 [1080p NF WEB-DL AVC AAC][MultiSub][EA776D26]")
-    sc_sao_exact, _ = matcher.match_details("[SubsPlease] SAO - 01 (1080p) [ABCDEF12].mkv")
-    sc_sao_substr, _ = matcher.match_details("[SubsPlease] Tales of Sao Paulo - 01 (1080p) [ABCDEF12].mkv")
-    unit_results["edge3_dirty_synonym_and_short_acronym_guard"] = {
-        "passed": (sc_ranma == 0.0) and ("2" not in matcher._latin_short) and (sc_sao_exact == 100.0) and (sc_sao_substr == 0.0),
-        "ranma_score": sc_ranma,
-        "sao_exact_score": sc_sao_exact,
-        "sao_substr_score": sc_sao_substr,
+    sc_sao_ok, _ = matcher.match_details("[SubsPlease] SAO - 01 (1080p) [ABCDEF12].mkv")
+    sc_sao_no, _ = matcher.match_details("[SubsPlease] Tales of Sao Paulo - 01 (1080p) [ABCDEF12].mkv")
+    sc_mao_no, _ = matcher.match_details("[SubsPlease] Mao Zedong Documentary - 01 (1080p) [ABCDEF12].mkv")
+    sc_crc_no, _ = matcher.match_details("[Unknown] Random Unrelated Show - 02 [1080p H.265 AAC2.0][26E92830].mkv")
+    u["S08_short_numeric_crc_collision_guard"] = {
+        "passed": (sc_ranma == 0.0 and "2" not in matcher._latin_short and sc_sao_ok == 100.0
+                   and sc_sao_no == 0.0 and sc_mao_no == 0.0 and sc_crc_no == 0.0),
+        "ranma": sc_ranma, "sao_ok": sc_sao_ok, "sao_no": sc_sao_no, "mao_no": sc_mao_no, "crc_no": sc_crc_no,
     }
 
-    # Edge Case 3B: User-defined ANILIST_BLOCKLIST
     m_block = nyaasi.AniListTitleMatcher(cache, blocklist=("Magical Explorer",))
     sc_blk, _ = m_block.match_details("[SubsPlease] Magical Explorer - 10 (1080p) [ABCDEF12].mkv")
-    unit_results["edge3_blocklist_override"] = {
-        "passed": sc_blk == 0.0,
-        "blocked_score": sc_blk,
+    u["S08_blocklist_override"] = {"passed": sc_blk == 0.0, "score": sc_blk}
+
+    m_uni = nyaasi.AniListTitleMatcher([
+        "Hyouken no Majutsushi ga Sekai wo Suberu II",
+        "Dan Da Dan",
+        "Tōkyō Ghoul",
+    ])
+    sc_u1, _ = m_uni.match_details("[Erai-raws] Hyouken no Majutsushi ga Sekai o Suberu II - 09 [1080p CR WEB-DL AVC AAC][678DDCE5]")
+    sc_u2, _ = m_uni.match_details("[SubsPlease] DanDaDan - 05 (1080p) [1234ABCD].mkv")
+    sc_u3, _ = m_uni.match_details("[Judas] Tokyo Ghoul - 01 [1080p][HEVC x265 10bit].mkv")
+    u["S09_romaji_diacritic_compact_unicode"] = {
+        "passed": sc_u1 == 100.0 and sc_u2 == 100.0 and sc_u3 == 100.0,
+        "wo_vs_o": sc_u1, "dandadan_compact": sc_u2, "diacritic_macron": sc_u3,
+    }
+    report["edge_case_unit_tests"] = u
+
+    # 3. S10 Concurrency Load Stress (8 threads x 1,000 torrents) + S11 Adversarial Input Resilience
+    stress_names = [item["name"] for item in gt] * 6  # 1,020 torrents
+    fresh_matcher = nyaasi.AniListTitleMatcher(cache)
+    t_conc = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        res_cold = list(ex.map(fresh_matcher.match_score, stress_names))
+    cold_ms = round((time.time() - t_conc) * 1000, 1)
+    t_warm = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        res_warm = list(ex.map(fresh_matcher.match_score, stress_names))
+    warm_ms = round((time.time() - t_warm) * 1000, 1)
+
+    # S11: Malformed dates, shell metacharacters, 500-char title, empty cache
+    q_bad, min_bad, max_bad = nyaasi.parse_search_filters("subsplease -f 99-99-2026 -t notadate")
+    q_rev, min_rev, max_rev = nyaasi.parse_search_filters("subsplease -t 2026-12-06 06:00 -f 2026-12-05 18:00")
+    long_title = "[Group] " + ("VeryLongUnrelatedTitleWord " * 20) + "- 01 [1080p].mkv"
+    sc_long = matcher.match_score(long_title)
+    sc_meta = matcher.match_score("; | & $ () [] {} ' \" \\ <script>alert(1)</script>")
+    empty_m = nyaasi.AniListTitleMatcher({})
+    sc_empty = empty_m.match_score("[SubsPlease] Magical Explorer - 10 (1080p).mkv")
+
+    adv_ok = (
+        res_cold == res_warm
+        and len(res_cold) == len(stress_names)
+        and min_rev is not None and max_rev is not None and min_rev < max_rev
+        and sc_long == 0.0 and sc_meta == 0.0 and (not empty_m) and sc_empty == 0.0
+    )
+    report["adversarial_and_concurrency"] = {
+        "S10_threads": 8, "S10_torrents": len(stress_names),
+        "S10_cold_ms": cold_ms, "S10_warm_ms": warm_ms,
+        "S10_deterministic_equal": res_cold == res_warm,
+        "S11_invalid_date_safe": (min_bad is None and max_bad is None),
+        "S11_reversed_iso_subday_ok": (min_rev is not None and max_rev is not None and min_rev < max_rev),
+        "S11_500char_and_metachar_safe": (sc_long == 0.0 and sc_meta == 0.0),
+        "S11_empty_cache_safe": (not empty_m and sc_empty == 0.0),
+        "passed": adv_ok,
     }
 
-    # Romaji equivalence check (wo vs o)
-    m_rom = nyaasi.AniListTitleMatcher(["Hyouken no Majutsushi ga Sekai wo Suberu II"])
-    sc_rom, term_rom = m_rom.match_details("[Erai-raws] Hyouken no Majutsushi ga Sekai o Suberu II - 09 [1080p CR WEB-DL AVC AAC][MultiSub][678DDCE5]")
-    unit_results["romaji_equivalence_wo_vs_o"] = {
-        "passed": sc_rom == 100.0,
-        "score": sc_rom,
-        "term": term_rom,
-    }
-
-    report["edge_case_unit_tests"] = unit_results
-
-    # 3. Live complex Nyaa.si searches through real Windows qBittorrent nova2.py
+    # 4. S01-S06 Live Complex Searches through real Windows qBittorrent nova2.py
     live_ok = True
     if nova2_path and os.path.isfile(nova2_path) and engines_dir and os.path.isdir(engines_dir):
-        queries = [
-            ("live_no_al_06_05", "erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026"),
-            ("live_with_al_06_05", "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 05-12-2026"),
-            ("live_with_al_05_04", "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 05-12-2026 -t 04-12-2026"),
+        live_queries = [
+            ("S01_7day_no_al", "erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 30-11-2026"),
+            ("S01_7day_with_al", "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 30-11-2026"),
+            ("S02_batch_no_al", "erai-raws | subsplease | toonshub | varyg 1080p batch -f 06-12-2026 -t 01-11-2026"),
+            ("S02_batch_with_al", "erai-raws | subsplease | toonshub | varyg 1080p -al batch -f 06-12-2026 -t 01-11-2026"),
+            ("S03_subday_iso_reversed_al", "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -t 2026-12-06 06:00 -f 2026-12-05 18:00"),
+            ("S04_bare_al_default", "-al -f 06-12-2026"),
+            ("S05_deep_30d_bisect_al", "subsplease 1080p -al -f 05-11-2026 -t 01-11-2026"),
+            ("S06_judas_ember_asw_no_al", "judas | ember | asw 1080p -f 06-12-2026 -t 01-11-2026"),
+            ("S06_judas_ember_asw_with_al", "judas | ember | asw 1080p -al -f 06-12-2026 -t 01-11-2026"),
         ]
         by_key = {}
-        for key, q in queries:
+        for key, q in live_queries:
             res = run_nova2_query(nova2_path, engines_dir, q)
             res["key"] = key
-            report["live_nova2_searches"].append(res)
+            report["live_stress_searches"].append({
+                "key": key, "query": q, "returncode": res["returncode"],
+                "elapsed_sec": res["elapsed_sec"], "count": res["count"],
+                "stderr": res["stderr"],
+            })
             by_key[key] = res
             if res["returncode"] != 0:
                 live_ok = False
 
-        # Verify -al exclusivity and zero Ranma/JoJo FP in live results
-        no_al_set = set(by_key["live_no_al_06_05"]["names"])
-        al_set = set(by_key["live_with_al_06_05"]["names"])
-        ranma_leaks = [n for n in al_set if "ranma" in n.lower()]
-        jojo_leaks = [n for n in by_key["live_with_al_05_04"]["names"] if "steel ball run" in n.lower()]
-        magic_bili_present = any("Magic Repo Man S01E10 1080p BILI" in n for n in al_set)
-        subset_ok = al_set.issubset(no_al_set) if no_al_set else True
+        # Full-corpus anomaly sniffer on every no_al vs with_al pair
+        pairs = [
+            ("S01_7day", "S01_7day_no_al", "S01_7day_with_al"),
+            ("S02_batch", "S02_batch_no_al", "S02_batch_with_al"),
+            ("S06_judas_ember_asw", "S06_judas_ember_asw_no_al", "S06_judas_ember_asw_with_al"),
+        ]
+        for pname, k_off, k_on in pairs:
+            s_off = set(by_key[k_off]["names"])
+            s_on = set(by_key[k_on]["names"])
+            subset_ok = s_on.issubset(s_off) if s_off else True
+            # Annotate every matched item with its exact trigger term
+            matched_details = []
+            for nm in sorted(s_on):
+                sc, term = matcher.match_details(nm)
+                matched_details.append({"name": nm, "score": round(sc, 1), "via": term})
+            # Sniff skipped items for any near-misses (65%..89.9% fuzzy score)
+            near_misses = []
+            skipped_list = sorted(s_off - s_on)
+            for nm in skipped_list:
+                sc, term = matcher.match_details(nm)
+                if sc >= 65.0:
+                    near_misses.append({"name": nm, "score": round(sc, 1), "closest": term})
+            report["live_pair_audits"][pname] = {
+                "no_al_count": len(s_off),
+                "with_al_count": len(s_on),
+                "skipped_count": len(skipped_list),
+                "strict_subset": subset_ok,
+                "matched_items": matched_details,
+                "near_misses_65_to_89": near_misses,
+                "sample_skipped_first_40": skipped_list[:40],
+            }
+            if not subset_ok:
+                live_ok = False
 
-        report["live_assertions"] = {
-            "no_al_count": len(no_al_set),
-            "with_al_count": len(al_set),
-            "al_is_strict_subset_of_no_al": subset_ok,
-            "ranma_leaks": ranma_leaks,
-            "jojo_steel_ball_run_leaks": jojo_leaks,
-            "magic_repo_man_bili_recovered": magic_bili_present,
+        # Check specific high-signal assertions on S01_7day
+        s01_on = set(by_key["S01_7day_with_al"]["names"])
+        ranma_leaks = [n for n in s01_on if "ranma" in n.lower()]
+        jojo_leaks = [n for n in s01_on if "steel ball run" in n.lower()]
+        magic_bili = [n for n in s01_on if "magic repo man s01e10 1080p bili" in n.lower()]
+        report["live_stress_assertions"] = {
+            "S01_ranma_leaks": ranma_leaks,
+            "S01_jojo_steel_ball_run_leaks": jojo_leaks,
+            "S01_magic_repo_man_bili_recovered": len(magic_bili) > 0,
+            "S03_subday_count": by_key["S03_subday_iso_reversed_al"]["count"],
+            "S04_bare_al_count": by_key["S04_bare_al_default"]["count"],
+            "S05_deep_30d_bisect_count": by_key["S05_deep_30d_bisect_al"]["count"],
         }
-        if ranma_leaks or jojo_leaks or not subset_ok:
-            live_ok = False
-        if no_al_set and not al_set:
-            live_ok = False
-        if any("Magic Repo Man S01E10 1080p BILI" in n for n in no_al_set) and not magic_bili_present:
+        if ranma_leaks or jojo_leaks or not magic_bili:
             live_ok = False
 
-    all_unit_ok = all(v["passed"] for v in unit_results.values())
-    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and live_ok)
+    all_unit_ok = all(v["passed"] for v in u.values())
+    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok)
 
     with open(out_report, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
 
     print(json.dumps({
-        "deterministic_replay_passed": report["deterministic_replay"]["passed"],
-        "deterministic_replay_counts": f"{match_cnt} MATCH / {skip_cnt} SKIP (0 failures)" if not failures else f"{len(failures)} failures",
+        "plugin_version": report["plugin_version"],
+        "deterministic_170": report["deterministic_replay"]["passed"],
         "unit_tests_passed": all_unit_ok,
-        "live_assertions": report.get("live_assertions"),
+        "concurrency_and_adversarial": report["adversarial_and_concurrency"],
+        "live_stress_searches": report["live_stress_searches"],
+        "live_stress_assertions": report.get("live_stress_assertions"),
         "all_passed": report["all_passed"],
     }, indent=2))
 

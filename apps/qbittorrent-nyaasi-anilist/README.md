@@ -1,6 +1,6 @@
-# Module: `qbittorrent-nyaasi-anilist` (`nyaasi.py` v3.3)
+# Module: `qbittorrent-nyaasi-anilist` (`nyaasi.py` v3.4)
 
-High-precision qBittorrent search plugin for **Nyaa.si** with automatic **AniList OAuth2** authentication, exclusive `-al` filtering, parallel UTC date-range bisecting, 7-tier diagnostics (`TRACE`–`OFF`), and the **v3.3 Single-Word Exact-Match & 3-Edge-Case Hardened Matching Engine**.
+High-precision qBittorrent search plugin for **Nyaa.si** with automatic **AniList OAuth2** authentication, exclusive `-al` filtering, parallel UTC date-range bisecting, 7-tier diagnostics (`TRACE`–`OFF`), and the **v3.4 Single-Word Exact-Match & 3-Edge-Case Hardened Matching Engine**.
 
 ## Quickstart
 

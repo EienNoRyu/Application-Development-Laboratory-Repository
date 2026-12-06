@@ -73,7 +73,7 @@ jobs:
           "QBT_CACHE_ZIP=$cacheZip" | Out-File -FilePath $env:GITHUB_ENV -Append
           "QBT_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Initialize Portable Profile & Install nyaasi.py v3.3 + Sanitized Cache
+      - name: Initialize Portable Profile & Install nyaasi.py v3.4 + Sanitized Cache
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -151,7 +151,7 @@ jobs:
           $logsZip = "$stage\qbt_lbbdsa_logs_and_screenshots.zip"
           Compress-Archive -Path "lbbdsa_out\*" -DestinationPath $logsZip -CompressionLevel Optimal -Force
 
-          $pluginZip = "$stage\nyaasi_anilist_plugin_v3_3.zip"
+          $pluginZip = "$stage\nyaasi_anilist_plugin_v3_4.zip"
           Compress-Archive -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -DestinationPath $pluginZip -CompressionLevel Optimal -Force
 
           function Push-ArchiveBranch([string]$BranchName, [string]$ZipFile, [string]$ZipName, [string]$Note) {
@@ -167,7 +167,7 @@ jobs:
               size_bytes = $sz
               sha256 = $sha
               qbt_version = $env:QBT_VERSION
-              plugin_version = "3.3"
+              plugin_version = "3.4"
               updated_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
               note = $Note
             } | ConvertTo-Json -Depth 4 | Set-Content -Path "$tmp\manifest.json" -Encoding UTF8
@@ -191,11 +191,11 @@ jobs:
             gh release create qbt-install-cache $env:QBT_CACHE_ZIP --prerelease --title "qBittorrent Win64 Permanent Cache" --notes "Portable Windows qBittorrent cache" --clobber
           }
 
-          Push-ArchiveBranch "qbt-settings-cache" $settingsZip "qbt_settings_and_cache.zip" "Archived portable qBittorrent settings, nyaasi.py v3.3, and sanitized AniList title cache"
+          Push-ArchiveBranch "qbt-settings-cache" $settingsZip "qbt_settings_and_cache.zip" "Archived portable qBittorrent settings, nyaasi.py v3.4, and sanitized AniList title cache"
           Push-ArchiveBranch "qbt-lbbdsa-logs" $logsZip "qbt_lbbdsa_logs_and_screenshots.zip" "Archived Windows VM LBBDSA programmatic JSON report, nyaasi_plugin.log, and live GUI screenshots"
 
           $shaPlugin = (Get-FileHash -Path $pluginZip -Algorithm SHA256).Hash.ToLower()
-          "$shaPlugin  nyaasi_anilist_plugin_v3_3.zip" | Set-Content -Path "$stage\SHA256SUMS.txt" -Encoding ASCII
+          "$shaPlugin  nyaasi_anilist_plugin_v3_4.zip" | Set-Content -Path "$stage\SHA256SUMS.txt" -Encoding ASCII
           $issueLines = gh issue list --state all --limit 25 --json number,title,state --jq '.[] | "- #\(.number) [\(.state)] \(.title)"' 2>$null
           $relNotes = @(
             "Verified on windows-latest with real portable qBittorrent $env:QBT_VERSION (170/170 deterministic replay + live Nyaa.si complex searches + live GUI screenshots).",
@@ -204,7 +204,7 @@ jobs:
             ($issueLines -join "`n")
           ) -join "`n"
           $relNotes | Set-Content -Path "$stage\release_notes.md" -Encoding UTF8
-          gh release delete "v3.3-lbbdsa-verified" --yes --cleanup-tag 2>$null
-          gh release create "v3.3-lbbdsa-verified" $pluginZip $logsZip "$stage\SHA256SUMS.txt" `
-            --title "Nyaa.si AniList Plugin v3.3 (Windows qBittorrent LBBDSA Verified)" `
+          gh release delete "v3.4-lbbdsa-verified" --yes --cleanup-tag 2>$null
+          gh release create "v3.4-lbbdsa-verified" $pluginZip $logsZip "$stage\SHA256SUMS.txt" `
+            --title "Nyaa.si AniList Plugin v3.4 (Windows qBittorrent LBBDSA Verified)" `
             --notes-file "$stage\release_notes.md"

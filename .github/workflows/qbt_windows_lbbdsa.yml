@@ -196,7 +196,15 @@ jobs:
 
           $shaPlugin = (Get-FileHash -Path $pluginZip -Algorithm SHA256).Hash.ToLower()
           "$shaPlugin  nyaasi_anilist_plugin_v3_3.zip" | Set-Content -Path "$stage\SHA256SUMS.txt" -Encoding ASCII
+          $issueLines = gh issue list --state all --limit 25 --json number,title,state --jq '.[] | "- #\(.number) [\(.state)] \(.title)"' 2>$null
+          $relNotes = @(
+            "Verified on windows-latest with real portable qBittorrent $env:QBT_VERSION (170/170 deterministic replay + live Nyaa.si complex searches + live GUI screenshots).",
+            "",
+            "### Tracked GitHub Issues",
+            ($issueLines -join "`n")
+          ) -join "`n"
+          $relNotes | Set-Content -Path "$stage\release_notes.md" -Encoding UTF8
           gh release delete "v3.3-lbbdsa-verified" --yes --cleanup-tag 2>$null
           gh release create "v3.3-lbbdsa-verified" $pluginZip $logsZip "$stage\SHA256SUMS.txt" `
             --title "Nyaa.si AniList Plugin v3.3 (Windows qBittorrent LBBDSA Verified)" `
-            --notes "Verified on windows-latest with real portable qBittorrent $env:QBT_VERSION (170/170 deterministic replay + live Nyaa.si complex searches + live GUI screenshots)."
+            --notes-file "$stage\release_notes.md"

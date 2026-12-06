@@ -55,8 +55,8 @@ function Run-QbtSearch([IntPtr]$Hwnd, [string]$Query, [int]$WaitSec, [string]$Ou
     # Switch "Search in:" dropdown at (425, 206) from "Torrent names only" -> "Everywhere" so all rows are visible!
     [Win32Helper]::SetForegroundWindow($Hwnd) | Out-Null
     [Win32Helper]::LeftClick(425, 206)
-    Start-Sleep -Milliseconds 300
-    [System.Windows.Forms.SendKeys]::SendWait("{DOWN}{ENTER}")
+    Start-Sleep -Milliseconds 500
+    [System.Windows.Forms.SendKeys]::SendWait("{END}{ENTER}")
     Start-Sleep -Seconds 1
     Capture-Screen $OutPng
 }

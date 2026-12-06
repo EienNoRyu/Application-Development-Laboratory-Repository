@@ -143,6 +143,15 @@ def main():
     sc_blk, _ = m_block.match_details("[SubsPlease] Magical Explorer - 10 (1080p) [ABCDEF12].mkv")
     u["S08_blocklist_override"] = {"passed": sc_blk == 0.0, "score": sc_blk}
 
+    # Edge Case 3C (discovered in Phase 1 Stress Sniffing): Single-word Latin titles ('Another')
+    sc_an_ok, _ = matcher.match_details("[SubsPlease] Another - 01 (1080p) [ABCDEF12].mkv")
+    sc_an_fp, _ = matcher.match_details("[Judas] Unrelated Cooking Adventure in Another World - S01E01 [1080p].mkv")
+    sc_shinja, term_shinja = matcher.match_details("[Judas] Shinja Zero no Megami-sama to Hajimeru Isekai Kouryaku (Full Clearing Another World under a Goddess with Zero Believers) - S01E04 [1080p].mkv")
+    u["S08_single_word_another_collision_guard"] = {
+        "passed": (sc_an_ok == 100.0 and sc_an_fp == 0.0 and sc_shinja == 100.0 and "205896" in term_shinja),
+        "another_exact": sc_an_ok, "another_unrelated_fp": sc_an_fp, "shinja_term": term_shinja,
+    }
+
     m_uni = nyaasi.AniListTitleMatcher([
         "Hyouken no Majutsushi ga Sekai wo Suberu II",
         "Dan Da Dan",

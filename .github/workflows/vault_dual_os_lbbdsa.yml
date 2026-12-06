@@ -25,7 +25,7 @@ jobs:
           Get-ChildItem win_evidence | Format-Table Name, Length
 
       - name: Upload Windows Evidence Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-lbbdsa-evidence
           path: win_evidence/
@@ -64,7 +64,7 @@ jobs:
           exit $RC
 
       - name: Upload Linux Evidence Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-lbbdsa-evidence
           path: linux_evidence/
@@ -76,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download Windows & Linux Evidence
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: all_evidence
 

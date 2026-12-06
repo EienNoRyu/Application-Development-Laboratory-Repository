@@ -7,3 +7,5 @@ github_token*.json
 __pycache__/
 *.pyc
 lbbdsa_out/
+
+lbbdsa_programmatic_report.json

@@ -213,6 +213,7 @@ def main():
             ("S02_batch_no_al", "erai-raws | subsplease | toonshub | varyg 1080p batch -f 06-12-2026 -t 01-11-2026"),
             ("S02_batch_with_al", "erai-raws | subsplease | toonshub | varyg 1080p -al batch -f 06-12-2026 -t 01-11-2026"),
             ("S03_subday_iso_reversed_al", "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -t 2026-12-06 06:00 -f 2026-12-05 18:00"),
+            ("S04_today_no_al", "-f 06-12-2026"),
             ("S04_bare_al_default", "-al -f 06-12-2026"),
             ("S05_deep_30d_bisect_al", "subsplease 1080p -al -f 05-11-2026 -t 01-11-2026"),
             ("S06_judas_ember_asw_no_al", "judas | ember | asw 1080p -f 06-12-2026 -t 01-11-2026"),
@@ -235,6 +236,7 @@ def main():
         pairs = [
             ("S01_7day", "S01_7day_no_al", "S01_7day_with_al"),
             ("S02_batch", "S02_batch_no_al", "S02_batch_with_al"),
+            ("S04_today", "S04_today_no_al", "S04_bare_al_default"),
             ("S06_judas_ember_asw", "S06_judas_ember_asw_no_al", "S06_judas_ember_asw_with_al"),
         ]
         for pname, k_off, k_on in pairs:
@@ -253,6 +255,42 @@ def main():
                 sc, term = matcher.match_details(nm)
                 if sc >= 65.0:
                     near_misses.append({"name": nm, "score": round(sc, 1), "closest": term})
+            # Deep Token-Overlap False-Negative Hunter (>=2 shared >=5-char non-generic tokens with any AniList title)
+            _stop = {"season", "world", "story", "magic", "magic", "multi", "audio", "subs", "webrip", "bluray",
+                     "another", "strongest", "knight", "kingdom", "chronicle", "academy", "school", "adventure",
+                     "reincarnated", "fantasy", "monster", "dragon", "princess", "queen", "blade", "sword",
+                     "shadow", "saint", "witch", "demon", "angel", "ghost", "hunter", "slayer", "chronicles",
+                     "second", "third", "fourth", "final", "movie", "special", "uncensored", "english"}
+            if not hasattr(matcher, "_token_index_built"):
+                tok_idx = {}
+                for ent in cache.get("anime", []):
+                    for fld in ("romaji", "english"):
+                        val = ent.get(fld) or ""
+                        toks = {t for t in nyaasi._normalize_title_text(val).split() if len(t) >= 5 and t not in _stop}
+                        for tk in toks:
+                            tok_idx.setdefault(tk, []).append((ent.get("id"), ent.get("status"), val, toks))
+                matcher._token_index = tok_idx
+                matcher._token_index_built = True
+
+            token_overlap_suspects = []
+            for nm in skipped_list:
+                head_norm, _, _, _ = nyaasi._extract_torrent_surfaces(nm)
+                htoks = {t for t in head_norm.split() if len(t) >= 5 and t not in _stop}
+                if len(htoks) < 2:
+                    continue
+                cand_hits = {}
+                for tk in htoks:
+                    for eid, est, eval_t, etoks in matcher._token_index.get(tk, ()):
+                        shared = htoks & etoks
+                        if len(shared) >= 2 and (eid, eval_t) not in cand_hits:
+                            cand_hits[(eid, eval_t)] = (est, sorted(shared))
+                if cand_hits:
+                    best_k, (best_st, best_sh) = max(cand_hits.items(), key=lambda x: len(x[1][1]))
+                    token_overlap_suspects.append({
+                        "torrent": nm, "anilist_id": best_k[0], "status": best_st,
+                        "anilist_title": best_k[1], "shared_tokens": best_sh,
+                    })
+
             report["live_pair_audits"][pname] = {
                 "no_al_count": len(s_off),
                 "with_al_count": len(s_on),
@@ -260,6 +298,7 @@ def main():
                 "strict_subset": subset_ok,
                 "matched_items": matched_details,
                 "near_misses_65_to_89": near_misses,
+                "token_overlap_suspects": token_overlap_suspects[:30],
                 "sample_skipped_first_40": skipped_list[:40],
             }
             if not subset_ok:

@@ -1,10 +1,6 @@
-# Contributing
+# Contributing to Dev-Repo
 
-1. Fork the repository and create a feature branch off `Master`.
-2. Keep all user-configurable knobs inside the top `USER SETTINGS` block of `nyaasi.py`.
-3. Never commit personal tokens (`nyaasi_anilist_auth.json`, `github_token*.json`, `.env`).
-4. Run the programmatic LBBDSA verification suite before opening a PR:
-   ```bash
-   python scripts/verify_matching_suite.py
-   ```
-5. Ensure all 170 logged regression cases and all 3 edge-case defense unit tests pass with `0` false positives and `0` false negatives.
+1. Place every new uncategorized project or experiment inside its own isolated directory: `apps/<app-slug>/`.
+2. Add a dedicated path-scoped workflow under `.github/workflows/<app>_lbbdsa.yml` targeting `apps/<app-slug>/**` so unrelated apps do not trigger each other's builds.
+3. Store reusable portable tool caches, settings, and LBBDSA logs on dedicated `<app>-install-cache`, `<app>-settings-cache`, and `<app>-lbbdsa-logs` branches.
+4. Never commit secrets, OAuth tokens, PATs, or personal user sessions.

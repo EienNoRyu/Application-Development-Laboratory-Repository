@@ -1,64 +1,48 @@
-# Nyaa.si + AniList qBittorrent Search Plugin (`nyaasi.py` v3.2)
+# Dev-Repo — Multi-Application Development & LBBDSA Testing Laboratory
 
-![Version](https://img.shields.io/badge/version-3.2-3db4f2?style=for-the-badge)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4?style=for-the-badge)
-![Python](https://img.shields.io/badge/python-3.8%2B-3776ab?style=for-the-badge&logo=python&logoColor=white)
-![qBittorrent](https://img.shields.io/badge/qBittorrent-nova3%20Plugin-2f67ba?style=for-the-badge)
-![License](https://img.shields.io/badge/license-GPL--3.0-2ea44f?style=for-the-badge)
-![CI](https://img.shields.io/github/actions/workflow/status/EienNoRyu/Dev-Repo/qbt_windows_lbbdsa.yml?branch=Master&label=Windows%20qBittorrent%20LBBDSA&style=for-the-badge)
+![Scope](https://img.shields.io/badge/scope-Multi--App%20Dev%20%26%20Testing%20Lab-6f42c1?style=for-the-badge)
+![Runners](https://img.shields.io/badge/CI%2FCD-Windows%20%26%20Linux%20VMs-0078d4?style=for-the-badge)
+![Methodology](https://img.shields.io/badge/audit-LBBDSA%20(Programmatic%20%2B%20Visual)-2ea44f?style=for-the-badge)
+![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=for-the-badge)
+![qBittorrent LBBDSA](https://img.shields.io/github/actions/workflow/status/EienNoRyu/Dev-Repo/qbt_windows_lbbdsa.yml?branch=Master&label=qBittorrent%20VM%20LBBDSA&style=for-the-badge)
 
-High-precision qBittorrent search plugin for **Nyaa.si** featuring automatic **AniList OAuth2** authentication, exclusive `-al` filtering across your AniList categories, parallel date-range bisecting, 7-tier diagnostics (`TRACE`–`OFF`), and the **v3.2 3-Edge-Case Hardened Matching Engine** — verified end-to-end on a live **Windows Server VM** running real **qBittorrent** under **LBBDSA** (Loop-Based Biphasic Dual-System Audit).
+A centralized, general-purpose **development, prototyping, and automated Windows/Linux VM testing laboratory** for tools, plugins, scripts, and applications in development that do not belong to a standalone single-purpose repository.
 
-## Architecture Overview
+## Lab Architecture
 
 ```mermaid
-flowchart LR
-    QBT["qBittorrent Search Box"] -->|"query + -al + -f/-t"| PARSER["Query & UTC Date Filter"]
-    PARSER -->|"al=OFF"| NYAA["Parallel Nyaa.si Fetcher & Bisect"]
-    PARSER -->|"al=ON"| CACHE["AniList OAuth2 + Local Cache"]
-    CACHE --> MATCHER["v3.2 Hardened Title Matcher"]
-    NYAA --> MATCHER
-    MATCHER -->|"1. Colon Prefix + Custom Aliases"| GATE1["Edge Case 1 Defense"]
-    MATCHER -->|"2. Whole-Segment Fuzzy + Strict Season"| GATE2["Edge Case 2 Defense"]
-    MATCHER -->|"3. Synonym Quality Gate + Blocklist"| GATE3["Edge Case 3 Defense"]
-    GATE1 & GATE2 & GATE3 -->|"100% Verified Hits"| OUT["qBittorrent Search Results + DEBUG Trace"]
+flowchart TB
+    ROOT["Dev-Repo (Master Hub)"] --> APPS["apps/ (Isolated App Modules)"]
+    ROOT --> WF[".github/workflows/ (Path-Scoped CI/CD)"]
+    APPS --> MOD1["apps/qbittorrent-nyaasi-anilist/"]
+    APPS --> MODN["apps/<future-app-in-dev>/"]
+    WF --> VM["GitHub Actions Windows / Linux VM Runners"]
+    VM --> PROG["Programmatic Verification Suite"]
+    VM --> GUI["Live GUI Capture + Process-Tree Teardown"]
+    PROG & GUI --> CACHE["Permanent Cache & Artifact Branches"]
+    CACHE --> B1["<app>-install-cache"]
+    CACHE --> B2["<app>-settings-cache"]
+    CACHE --> B3["<app>-lbbdsa-logs"]
 ```
 
-## Feature Matrix
+## Active Development & Test Modules
 
-| Capability | Description |
-| :--- | :--- |
-| **Exclusive `-al` Flag** | Passing `-al` returns **only** torrents matching your configured AniList lists; omitting `-al` returns **all** Nyaa.si torrents matching your other search flags. |
-| **Multi-Category AniList Sync** | Supports any combination of `CURRENT`, `COMPLETED`, `PLANNING`, `REPEATING`, `PAUSED`, `DROPPED` via `ANILIST_STATUSES`. |
-| **Edge Case 1 Defense (Missing Shorthand)** | Extracts distinctive single-show colon/subtitle prefixes (`Magic Repo Man: Dumped by My Party...` → `Magic Repo Man`) via exact head/segment matching + user-editable `ANILIST_CUSTOM_ALIASES`. |
-| **Edge Case 2 Defense (Multi-Season Bleed)** | Replaces arc-truncating sliding windows with whole-segment fuzzy matching, deduplicates multi-entry franchise prefixes, and enforces `ANILIST_STRICT_SEASON_MATCH = True` (blocks un-added *JoJo: Steel Ball Run* against completed Season 1). |
-| **Edge Case 3 Defense (Dirty Synonyms)** | Filters pure-numeric (`"2"`), 1-char Latin, comma-split fragment (`"3 & Plus 1"`), and stopword AniList synonyms; locks `<=3`-char acronyms to exact head equality; provides `ANILIST_BLOCKLIST` and `via '<term>' (id=..., STATUS)` log traceability. |
-| **Fast Parallel Date Seek** | Parallel page fetch + k-ary UTC timestamp bisection (`-f DD-MM-YYYY -t DD-MM-YYYY`). |
-| **7-Tier Diagnostics** | `TRACE`, `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, `OFF` in `nyaasi_plugin.log` with rotating file handler. |
+| Module Path | Description | Workflow | Permanent Cache Branches |
+| :--- | :--- | :--- | :--- |
+| [`apps/qbittorrent-nyaasi-anilist/`](apps/qbittorrent-nyaasi-anilist/) | Nyaa.si + AniList qBittorrent search plugin (`v3.2`, 3-edge-case hardened matcher) | `qbt_windows_lbbdsa.yml` | `qbt-install-cache`, `qbt-settings-cache`, `qbt-lbbdsa-logs` |
 
-## Quickstart
+## Branch & Cache Conventions
 
-1. Download **`nyaasi_anilist_plugin_v3_2.zip`** from the latest [GitHub Release](https://github.com/EienNoRyu/Dev-Repo/releases/latest) and extract `nyaasi.py` into your qBittorrent `nova3/engines/` folder:
-   - **Windows:** `%LOCALAPPDATA%\qBittorrent\nova3\engines\nyaasi.py`
-2. Run `python nyaasi.py` once to complete automatic browser OAuth2 authorization with AniList and build your local title cache (`nyaasi_anilist_cache.json`).
-3. Search in qBittorrent:
-   - All releases in date range: `erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026`
-   - Only your AniList shows: `erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 05-12-2026`
+- **`Master`** — Clean source code, per-app isolated directories under `apps/<app-slug>/`, and path-scoped GitHub Actions workflows.
+- **`<app>-install-cache`** — Permanent archived portable tool/runtime installations so VM runs skip slow re-installs.
+- **`<app>-settings-cache`** — Permanent archived portable settings, configs, and anonymized test caches (strictly zero credentials).
+- **`<app>-lbbdsa-logs`** — Permanent archived LBBDSA programmatic JSON reports, runtime logs, and live GUI verification screenshots.
 
-## Permanent Cache Branches
+## Security & VM Hygiene
 
-| Branch | Archived Asset | Purpose |
-| :--- | :--- | :--- |
-| `Master` | Source & CI | `nyaasi.py` v3.2, verification harness, and Windows VM LBBDSA workflow |
-| `qbt-install-cache` | `qbt_portable_win64.zip` | Permanent portable Windows 64-bit qBittorrent installation cache |
-| `qbt-settings-cache` | `qbt_settings_and_cache.zip` | Portable qBittorrent `qBittorrent.ini`, `nyaasi.py`, and sanitized AniList cache (zero auth tokens) |
-| `qbt-lbbdsa-logs` | `qbt_lbbdsa_logs_and_screenshots.zip` | Windows VM LBBDSA programmatic JSON report, `nyaasi_plugin.log`, and live desktop GUI screenshots |
-
-## Security & Privacy
-
-- OAuth credentials (`nyaasi_anilist_auth.json`) and GitHub PATs are strictly excluded via `.gitignore` and are **never** stored in this repository or its cache branches.
-- Automated Windows VM GUI runs use an anonymized title cache and perform strict process-tree teardown (`taskkill /F /T`) immediately after capture. See [SECURITY.md](SECURITY.md).
+- Personal tokens, OAuth credentials (`nyaasi_anilist_auth.json`, `github_token*.json`, `.env`), and private keys are strictly excluded via `.gitignore`.
+- Every Windows/Linux VM GUI test runs against isolated/anonymized configs and executes strict process-tree teardown (`taskkill /F /T` / `SIGKILL`) before shutting down. See [SECURITY.md](SECURITY.md).
 
 ## License
 
-Licensed under the [GNU General Public License v3.0](LICENSE).
+Licensed under the [GNU General Public License v3.0](LICENSE) unless noted otherwise inside an individual `apps/<app-slug>/` module.

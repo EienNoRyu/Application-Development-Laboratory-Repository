@@ -3,6 +3,9 @@ name: Windows qBittorrent LBBDSA & Permanent Branch Cache
 on:
   push:
     branches: [ "Master" ]
+    paths:
+      - "apps/qbittorrent-nyaasi-anilist/**"
+      - ".github/workflows/qbt_windows_lbbdsa.yml"
   workflow_dispatch:
 
 permissions:
@@ -34,7 +37,6 @@ jobs:
           $cacheZip = "C:\qbt_portable_win64.zip"
           New-Item -ItemType Directory -Force -Path $qbtRoot | Out-Null
 
-          # 1. Try restoring from permanent branch qbt-install-cache
           $restored = $false
           try {
             git fetch origin qbt-install-cache --depth=1 2>$null
@@ -54,15 +56,12 @@ jobs:
 
           if (-not $restored) {
             Write-Host "[INSTALL] Installing official 64-bit Windows qBittorrent..."
-            # Install via Chocolatey (pre-installed & reliable on windows-latest)
             choco install qbittorrent --no-progress -y
             $srcDir = "C:\Program Files\qBittorrent"
             if (-not (Test-Path "$srcDir\qbittorrent.exe")) {
               throw "qBittorrent executable not found in $srcDir after install."
             }
             Copy-Item -Path "$srcDir\*" -Destination $qbtRoot -Recurse -Force
-            Write-Host "[INSTALL] Copied qBittorrent to portable directory $qbtRoot"
-            # Archive clean portable installation (excluding profile/) for permanent cache branch
             Compress-Archive -Path "$qbtRoot\*" -DestinationPath $cacheZip -CompressionLevel Optimal -Force
             $sz = [math]::Round((Get-Item $cacheZip).Length / 1MB, 2)
             Write-Host "[CACHE] Archived portable qBittorrent ($sz MB) -> $cacheZip"
@@ -86,7 +85,6 @@ jobs:
           $enginesDir = "$novaDir\engines"
           New-Item -ItemType Directory -Force -Path $cfgDir, $enginesDir | Out-Null
 
-          # Pre-configure qBittorrent.ini (Legal notice accepted, Search tab enabled, clean UI geometry)
           @"
           [LegalNotice]
           Accepted=true
@@ -99,20 +97,17 @@ jobs:
           MainWindow\SearchTabEnabled=true
           "@ | Set-Content -Path "$cfgDir\qBittorrent.ini" -Encoding UTF8
 
-          # Boot qBittorrent briefly (6s) so it extracts its native nova3/nova2.py engine files into profile/
           Write-Host "[INIT] Booting qBittorrent briefly to unpack native nova3 engine..."
           $p = Start-Process -FilePath "$qbtRoot\qbittorrent.exe" -PassThru
           Start-Sleep -Seconds 8
           & taskkill /F /T /IM qbittorrent.exe 2>$null | Out-Null
           Start-Sleep -Seconds 2
 
-          # Install nyaasi.py v3.2 and sanitized AniList cache into real nova3/engines/
-          Copy-Item -Path "nyaasi.py" -Destination "$enginesDir\nyaasi.py" -Force
-          Copy-Item -Path "test_data\nyaasi_anilist_cache.json" -Destination "$enginesDir\nyaasi_anilist_cache.json" -Force
+          Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -Destination "$enginesDir\nyaasi.py" -Force
+          Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\test_data\nyaasi_anilist_cache.json" -Destination "$enginesDir\nyaasi_anilist_cache.json" -Force
 
           $nova2 = "$novaDir\nova2.py"
           Write-Host "[INIT] nova2.py exists: $(Test-Path $nova2)"
-          Get-ChildItem -Path $novaDir -Recurse | Select-Object FullName | Format-Table -AutoSize
 
           "QBT_ENGINES_DIR=$enginesDir" | Out-File -FilePath $env:GITHUB_ENV -Append
           "QBT_NOVA2_PATH=$nova2" | Out-File -FilePath $env:GITHUB_ENV -Append
@@ -124,15 +119,14 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "lbbdsa_out" | Out-Null
           $env:LBBDSA_REPORT_PATH = (Resolve-Path "lbbdsa_out").Path + "\lbbdsa_programmatic_report.json"
-          python scripts\verify_matching_suite.py
+          python apps\qbittorrent-nyaasi-anilist\scripts\verify_matching_suite.py
 
       - name: Graphical LBBDSA (Real Windows qBittorrent Desktop GUI + Live Search Screenshots)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $outDir = (Resolve-Path "lbbdsa_out").Path
-          powershell -ExecutionPolicy Bypass -File scripts\run_qbt_gui_lbbdsa.ps1 -QbtExe "$env:QBT_ROOT\qbittorrent.exe" -OutDir $outDir
-          # Collect nyaasi_plugin.log generated during both programmatic & GUI runs
+          powershell -ExecutionPolicy Bypass -File apps\qbittorrent-nyaasi-anilist\scripts\run_qbt_gui_lbbdsa.ps1 -QbtExe "$env:QBT_ROOT\qbittorrent.exe" -OutDir $outDir
           $logFile = Join-Path $env:QBT_ENGINES_DIR "nyaasi_plugin.log"
           if (Test-Path $logFile) {
             Copy-Item -Path $logFile -Destination (Join-Path $outDir "nyaasi_plugin.log") -Force
@@ -151,17 +145,14 @@ jobs:
           $stage = "C:\branch_stage"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-          # 1. Archive Settings + Plugin + Sanitized Cache -> qbt_settings_and_cache.zip
           $settingsZip = "$stage\qbt_settings_and_cache.zip"
           Compress-Archive -Path "$env:QBT_PROFILE_DIR\*" -DestinationPath $settingsZip -CompressionLevel Optimal -Force
 
-          # 2. Archive Logs + JSON Report + GUI Screenshots -> qbt_lbbdsa_logs_and_screenshots.zip
           $logsZip = "$stage\qbt_lbbdsa_logs_and_screenshots.zip"
           Compress-Archive -Path "lbbdsa_out\*" -DestinationPath $logsZip -CompressionLevel Optimal -Force
 
-          # 3. Archive standalone plugin deliverable -> nyaasi_anilist_plugin_v3_2.zip
           $pluginZip = "$stage\nyaasi_anilist_plugin_v3_2.zip"
-          Compress-Archive -Path "nyaasi.py" -DestinationPath $pluginZip -CompressionLevel Optimal -Force
+          Compress-Archive -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -DestinationPath $pluginZip -CompressionLevel Optimal -Force
 
           function Push-ArchiveBranch([string]$BranchName, [string]$ZipFile, [string]$ZipName, [string]$Note) {
             $tmp = "C:\push_$BranchName"
@@ -193,19 +184,16 @@ jobs:
             Write-Host "[PUSHED] Branch '$BranchName' <- $ZipName ($sz bytes, sha256=$sha)"
           }
 
-          # Push qbt-install-cache (check < 95 MB GitHub file limit)
           $installSizeMB = (Get-Item $env:QBT_CACHE_ZIP).Length / 1MB
           if ($installSizeMB -lt 95) {
             Push-ArchiveBranch "qbt-install-cache" $env:QBT_CACHE_ZIP "qbt_portable_win64.zip" "Permanent portable Windows 64-bit qBittorrent installation cache"
           } else {
-            Write-Host "[WARN] qbt_portable_win64.zip is $([math]::Round($installSizeMB,2)) MB (>95MB); uploading via Permanent Pre-Release qbt-install-cache."
             gh release create qbt-install-cache $env:QBT_CACHE_ZIP --prerelease --title "qBittorrent Win64 Permanent Cache" --notes "Portable Windows qBittorrent cache" --clobber
           }
 
           Push-ArchiveBranch "qbt-settings-cache" $settingsZip "qbt_settings_and_cache.zip" "Archived portable qBittorrent settings, nyaasi.py v3.2, and sanitized AniList title cache"
           Push-ArchiveBranch "qbt-lbbdsa-logs" $logsZip "qbt_lbbdsa_logs_and_screenshots.zip" "Archived Windows VM LBBDSA programmatic JSON report, nyaasi_plugin.log, and live GUI screenshots"
 
-          # Publish Permanent GitHub Release for v3.2
           $shaPlugin = (Get-FileHash -Path $pluginZip -Algorithm SHA256).Hash.ToLower()
           "$shaPlugin  nyaasi_anilist_plugin_v3_2.zip" | Set-Content -Path "$stage\SHA256SUMS.txt" -Encoding ASCII
           gh release create "v3.2-lbbdsa-verified" $pluginZip $logsZip "$stage\SHA256SUMS.txt" `

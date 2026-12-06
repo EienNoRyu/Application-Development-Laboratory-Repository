@@ -1,0 +1,97 @@
+name: Vault Dual-OS LBBDSA (Windows + Linux VM)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-vm-lbbdsa:
+    name: Windows Server 2025 Native VM LBBDSA
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Master (SHA-256 Git)
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch Master "https://github.com/${{ github.repository }}.git" .
+
+      - name: Run Live Windows Desktop LBBDSA (Screenshots + MP4 Video)
+        shell: pwsh
+        env:
+          VAULT_PASSWORD: ${{ secrets.VAULT_PASSWORD }}
+        run: |
+          python apps/gdrive-vault-lbbdsa/run_vault_lbbdsa.py win_evidence
+          Get-ChildItem win_evidence | Format-Table Name, Length
+
+      - name: Upload Windows Evidence Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-lbbdsa-evidence
+          path: win_evidence/
+          retention-days: 7
+
+  linux-vm-lbbdsa:
+    name: Ubuntu 24.04 Clean-Room VM LBBDSA
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Master (SHA-256 Git)
+        run: |
+          git clone --depth 1 --branch Master "https://github.com/${{ github.repository }}.git" .
+
+      - name: Install Display, Screenshot & Video Recording Stack
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full xvfb scrot ffmpeg python3-tk
+
+      - name: Run Live Xvfb Linux Desktop LBBDSA (Screenshots + Live X11grab MP4 Video)
+        env:
+          VAULT_PASSWORD: ${{ secrets.VAULT_PASSWORD }}
+        run: |
+          mkdir -p linux_evidence
+          Xvfb :99 -screen 0 1280x800x24 &
+          XVFB_PID=$!
+          sleep 1
+          ffmpeg -y -f x11grab -video_size 1280x800 -framerate 10 -i :99 -c:v libx264 -pix_fmt yuv420p linux_evidence/linux_lbbdsa_recording.mp4 >/dev/null 2>&1 &
+          FF_PID=$!
+          sleep 1
+          DISPLAY=:99 python3 apps/gdrive-vault-lbbdsa/run_vault_lbbdsa.py linux_evidence
+          RC=$?
+          kill -INT $FF_PID 2>/dev/null || true
+          wait $FF_PID 2>/dev/null || true
+          kill $XVFB_PID 2>/dev/null || true
+          ls -lh linux_evidence/
+          exit $RC
+
+      - name: Upload Linux Evidence Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-lbbdsa-evidence
+          path: linux_evidence/
+          retention-days: 7
+
+  publish-evidence:
+    name: Archive Sanitized Dual-OS Screenshots & Videos
+    needs: [windows-vm-lbbdsa, linux-vm-lbbdsa]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows & Linux Evidence
+        uses: actions/download-artifact@v4
+        with:
+          path: all_evidence
+
+      - name: Push Sanitized Evidence to Orphan Branch `vault-lbbdsa-evidence`
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ev_stage/windows ev_stage/linux
+          cp -v all_evidence/windows-lbbdsa-evidence/* ev_stage/windows/
+          cp -v all_evidence/linux-lbbdsa-evidence/* ev_stage/linux/
+          cd ev_stage
+          git init --object-format=sha256 -b vault-lbbdsa-evidence
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "lbbdsa: dual-OS Windows + Linux encrypted vault screenshots, videos & reports"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git push --force origin vault-lbbdsa-evidence

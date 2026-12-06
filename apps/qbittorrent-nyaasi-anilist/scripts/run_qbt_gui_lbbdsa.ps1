@@ -15,9 +15,16 @@ using System.Runtime.InteropServices;
 public class Win32Helper {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-    [StructLayout(LayoutKind.Sequential)] public struct RECT {
-        public int Left; public int Top; public int Right; public int Bottom;
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    public const uint MOUSEEVENTF_LEFTUP   = 0x0004;
+    public static void LeftClick(int x, int y) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(150);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
     }
 }
 "@
@@ -37,7 +44,6 @@ Write-Host "[GUI] Launching portable Windows qBittorrent: $QbtExe"
 $proc = Start-Process -FilePath $QbtExe -PassThru
 
 try {
-    # Wait for main window handle (up to 45s)
     $hwnd = [IntPtr]::Zero
     for ($i = 0; $i -lt 90; $i++) {
         Start-Sleep -Milliseconds 500
@@ -52,19 +58,21 @@ try {
         throw "Timed out waiting for qBittorrent main window handle."
     }
 
-    # Maximize & bring to foreground
     [Win32Helper]::ShowWindow($hwnd, 3) | Out-Null
     [Win32Helper]::SetForegroundWindow($hwnd) | Out-Null
     Start-Sleep -Seconds 4
 
-    # Screenshot 1: Initial main window (Search tab should be enabled via qBittorrent.ini)
+    # Screenshot 1: Initial main window
     Capture-Screen (Join-Path $OutDir "01_qbt_main_window.png")
 
-    # Switch to Search tab via Alt+V -> Search or Ctrl+F (in qBittorrent, Ctrl+F focuses Search tab when enabled)
+    # Click the "Search" tab directly at (x=152, y=100) on the 1024x768 maximized window
     [Win32Helper]::SetForegroundWindow($hwnd) | Out-Null
-    Start-Sleep -Milliseconds 500
-    [System.Windows.Forms.SendKeys]::SendWait("^f")
+    [Win32Helper]::LeftClick(152, 100)
     Start-Sleep -Seconds 2
+
+    # Click the Search query input box at (x=280, y=132)
+    [Win32Helper]::LeftClick(280, 132)
+    Start-Sleep -Milliseconds 400
 
     # Run Complex Query 1 (No -al): erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026
     [System.Windows.Forms.Clipboard]::SetText("erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026")
@@ -73,21 +81,21 @@ try {
     [System.Windows.Forms.SendKeys]::SendWait("^v")
     Start-Sleep -Milliseconds 300
     [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Write-Host "[GUI] Submitted Query 1 (no -al); waiting 12s for live Nyaa.si results..."
+    Write-Host "[GUI] Submitted Query 1 (no -al) on Search tab; waiting 12s for live Nyaa.si results..."
     Start-Sleep -Seconds 12
     Capture-Screen (Join-Path $OutDir "02_qbt_search_no_al.png")
 
-    # Run Complex Query 2 (With -al): erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 05-12-2026
+    # Click Search input box again at (x=280, y=132) and run Complex Query 2 (With -al)
     [Win32Helper]::SetForegroundWindow($hwnd) | Out-Null
-    [System.Windows.Forms.SendKeys]::SendWait("^f")
-    Start-Sleep -Milliseconds 500
+    [Win32Helper]::LeftClick(280, 132)
+    Start-Sleep -Milliseconds 400
     [System.Windows.Forms.Clipboard]::SetText("erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 05-12-2026")
     [System.Windows.Forms.SendKeys]::SendWait("^a")
     Start-Sleep -Milliseconds 200
     [System.Windows.Forms.SendKeys]::SendWait("^v")
     Start-Sleep -Milliseconds 300
     [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Write-Host "[GUI] Submitted Query 2 (with -al); waiting 14s for live AniList-filtered results..."
+    Write-Host "[GUI] Submitted Query 2 (with -al) on Search tab; waiting 14s for live AniList-filtered results..."
     Start-Sleep -Seconds 14
     Capture-Screen (Join-Path $OutDir "03_qbt_search_with_al.png")
 }

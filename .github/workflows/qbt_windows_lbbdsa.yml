@@ -196,7 +196,7 @@ jobs:
 
           $shaPlugin = (Get-FileHash -Path $pluginZip -Algorithm SHA256).Hash.ToLower()
           "$shaPlugin  nyaasi_anilist_plugin_v3_2.zip" | Set-Content -Path "$stage\SHA256SUMS.txt" -Encoding ASCII
+          gh release delete "v3.2-lbbdsa-verified" --yes --cleanup-tag 2>$null
           gh release create "v3.2-lbbdsa-verified" $pluginZip $logsZip "$stage\SHA256SUMS.txt" `
             --title "Nyaa.si AniList Plugin v3.2 (Windows qBittorrent LBBDSA Verified)" `
-            --notes "Verified on windows-latest with real portable qBittorrent $env:QBT_VERSION (170/170 deterministic replay + live Nyaa.si complex searches + live GUI screenshots)." `
-            --clobber
+            --notes "Verified on windows-latest with real portable qBittorrent $env:QBT_VERSION (170/170 deterministic replay + live Nyaa.si complex searches + live GUI screenshots)."

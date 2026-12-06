@@ -1,0 +1,9 @@
+# Secrets & local runtime files (NEVER commit)
+nyaasi_anilist_auth.json
+github_token*.json
+*.env
+.env
+*.log
+__pycache__/
+*.pyc
+lbbdsa_out/

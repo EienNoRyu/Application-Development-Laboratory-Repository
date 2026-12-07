@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.6
+#VERSION: 3.7
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -49,6 +49,19 @@ SHOW_NYAA_UTC_TIME = True
 # This shows selection order and total selected count ([N]) directly inside
 # qBittorrent's torrent list. Set False to disable numbering.
 SHOW_RESULT_INDEX = True
+
+# Automatically select/mark torrents matching your AniList titles POST-search
+# and retrieval even when `-al` is NOT passed in the search box.
+#   True  = Unfiltered searches still display every retrieved torrent, while
+#           auto-selecting every AniList-matched torrent with AUTO_SELECT_BADGE
+#           (and [1]..[N] when SHOW_RESULT_INDEX is True) so you can sort by Name
+#           or type `[★]` in "Filter search results..." + Ctrl+A to grab them all.
+#   False = Only run AniList matching when `-al` is explicitly in the query.
+AUTO_SELECT_MATCHED = True
+
+# Badge prepended to auto-selected AniList matches when AUTO_SELECT_MATCHED is True
+# on unfiltered searches (without `-al`).
+AUTO_SELECT_BADGE = "[★]"
 
 # Number of result pages downloaded at the same time.
 # The first round downloads this many pages at once, so a date range that lives in
@@ -285,7 +298,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.6"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.7"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -2321,16 +2334,18 @@ class nyaasi(object):
                      query_processed, min_ts, max_ts, use_anilist)
 
         anilist_matcher = None
-        if use_anilist:
+        auto_select_active = (not use_anilist) and bool(AUTO_SELECT_MATCHED)
+        if use_anilist or auto_select_active:
             t_al_start = time.time()
             al_titles = _load_anilist_titles_for_search()
             t_match_start = time.time()
             anilist_matcher = AniListTitleMatcher(al_titles)
             t_al_load = time.time() - t_al_start
             logger.debug(
-                "AniList matcher ready in %.2fs (load+build total %.2fs): %d raw titles -> %d exact latin, %d romaji, %d CJK terms (threshold=%.1f%%).",
+                "AniList matcher ready in %.2fs (load+build total %.2fs, mode=%s): %d raw titles -> %d exact latin, %d romaji, %d CJK terms (threshold=%.1f%%).",
                 time.time() - t_match_start,
                 t_al_load,
+                "FILTER(-al)" if use_anilist else "AUTO_SELECT",
                 len(anilist_matcher.raw_titles),
                 len(anilist_matcher._latin_terms),
                 len(anilist_matcher._fuzzy_romaji),
@@ -2339,26 +2354,31 @@ class nyaasi(object):
             )
             al_state = _LAST_ANILIST_LOAD_STATUS.get("state", "ok")
             al_msg = _LAST_ANILIST_LOAD_STATUS.get("message", "")
-            # ALARM 1 & 2: AniList API failure or missing auth/cache
+            # ALARM 1 & 2: AniList API failure or missing auth/cache (strict abort only when -al is requested)
             if not anilist_matcher:
-                if al_state == "api_error":
-                    self._emit_ui_alarm(
-                        "ANILIST_API_OUTAGE_OR_RATELIMIT",
-                        "AniList API failed ({0}) and no local cache is available. Fetch stopped.".format(al_msg or "unreachable"),
-                        "Check your internet/AniList status, or run 'python nyaasi.py --reauth' if your token expired.",
-                        critical=True,
-                        desc_url="https://anilist.co",
-                    )
+                if use_anilist:
+                    if al_state == "api_error":
+                        self._emit_ui_alarm(
+                            "ANILIST_API_OUTAGE_OR_RATELIMIT",
+                            "AniList API failed ({0}) and no local cache is available. Fetch stopped.".format(al_msg or "unreachable"),
+                            "Check your internet/AniList status, or run 'python nyaasi.py --reauth' if your token expired.",
+                            critical=True,
+                            desc_url="https://anilist.co",
+                        )
+                    else:
+                        self._emit_ui_alarm(
+                            "ANILIST_AUTH_OR_CACHE_MISSING",
+                            "'-al' filter requested but 0 AniList titles are loaded (missing auth or empty cache). Fetch stopped.",
+                            "Run 'python nyaasi.py' once in terminal to authorize AniList and sync your list.",
+                            critical=True,
+                            desc_url="https://anilist.co",
+                        )
+                    return
                 else:
-                    self._emit_ui_alarm(
-                        "ANILIST_AUTH_OR_CACHE_MISSING",
-                        "'-al' filter requested but 0 AniList titles are loaded (missing auth or empty cache). Fetch stopped.",
-                        "Run 'python nyaasi.py' once in terminal to authorize AniList and sync your list.",
-                        critical=True,
-                        desc_url="https://anilist.co",
-                    )
-                return
-            elif al_state == "stale_fallback":
+                    logger.warning("AUTO_SELECT_MATCHED is enabled, but 0 AniList titles are loaded; continuing unfiltered without auto-selection.")
+                    anilist_matcher = None
+                    auto_select_active = False
+            elif use_anilist and al_state == "stale_fallback":
                 age_h = round(_LAST_ANILIST_LOAD_STATUS.get("cache_age_sec", 0) / 3600.0, 1)
                 self._emit_ui_alarm(
                     "ANILIST_API_OUTAGE_OR_RATELIMIT",
@@ -2384,7 +2404,7 @@ class nyaasi(object):
         alarm_emitted = {"done": False}
         advisory_near_misses = []
         advisory_new_seasons = {}
-        state = {'shown': 0, 'pipe_closed': False}
+        state = {'shown': 0, 'selected': 0, 'pipe_closed': False}
 
         def trigger_critical_alarm(code, headline, action, desc_url=None):
             with out_lock:
@@ -2403,25 +2423,31 @@ class nyaasi(object):
             with out_lock:
                 if key in seen or state['pipe_closed'] or abort_event.is_set():
                     return
+            is_auto_selected = False
             if anilist_matcher is not None:
                 t_name = each.get('name', '')
                 score, matched_term = anilist_matcher.match_details(t_name)
-                if score < anilist_matcher.threshold_pct:
-                    logger.debug("AniList SKIP (%.1f%% < %.1f%%): %s", score, anilist_matcher.threshold_pct, t_name)
-                    if ENABLE_UNMATCHED_ADVISORY_ALARM:
-                        if 80.0 <= score < anilist_matcher.threshold_pct:
-                            with out_lock:
-                                if len(advisory_near_misses) < 5:
-                                    advisory_near_misses.append((score, t_name, matched_term))
-                        else:
-                            blk_s, blk_title = anilist_matcher.detect_season_blocked_franchise(t_name)
-                            if blk_s is not None and blk_title:
+                if use_anilist:
+                    if score < anilist_matcher.threshold_pct:
+                        logger.debug("AniList SKIP (%.1f%% < %.1f%%): %s", score, anilist_matcher.threshold_pct, t_name)
+                        if ENABLE_UNMATCHED_ADVISORY_ALARM:
+                            if 80.0 <= score < anilist_matcher.threshold_pct:
                                 with out_lock:
-                                    advisory_new_seasons.setdefault((blk_title, blk_s), t_name)
-                    with out_lock:
-                        seen.add(key)
-                    return
-                logger.debug("AniList MATCH (%.1f%% via '%s'): %s", score, matched_term, t_name)
+                                    if len(advisory_near_misses) < 5:
+                                        advisory_near_misses.append((score, t_name, matched_term))
+                            else:
+                                blk_s, blk_title = anilist_matcher.detect_season_blocked_franchise(t_name)
+                                if blk_s is not None and blk_title:
+                                    with out_lock:
+                                        advisory_new_seasons.setdefault((blk_title, blk_s), t_name)
+                        with out_lock:
+                            seen.add(key)
+                        return
+                    logger.debug("AniList MATCH (%.1f%% via '%s'): %s", score, matched_term, t_name)
+                elif auto_select_active:
+                    if score >= anilist_matcher.threshold_pct:
+                        is_auto_selected = True
+                        logger.debug("AniList AUTO-SELECT (%.1f%% via '%s'): %s", score, matched_term, t_name)
             with out_lock:
                 if key in seen or state['pipe_closed'] or abort_event.is_set():
                     return
@@ -2436,12 +2462,23 @@ class nyaasi(object):
                             pass
                 if isinstance(item.get('name'), str) and '|' in item['name']:
                     item['name'] = item['name'].replace('|', ' ')
-                if SHOW_RESULT_INDEX:
+                raw_name = item.get('name', '')
+                if auto_select_active:
+                    if is_auto_selected:
+                        badge = str(AUTO_SELECT_BADGE or "[★]").replace('|', ' ').strip()
+                        sel_num = state['selected'] + 1
+                        if SHOW_RESULT_INDEX:
+                            item['name'] = "{0} [{1}] {2}".format(badge, sel_num, raw_name)
+                        else:
+                            item['name'] = "{0} {1}".format(badge, raw_name)
+                elif SHOW_RESULT_INDEX:
                     seq_num = state['shown'] + 1
-                    item['name'] = "[{0}] {1}".format(seq_num, item.get('name', ''))
+                    item['name'] = "[{0}] {1}".format(seq_num, raw_name)
                 try:
                     prettyPrinter(item)
                     state['shown'] += 1
+                    if is_auto_selected or use_anilist:
+                        state['selected'] += 1
                     if not first_result:
                         first_result.append(time.time() - t_start)
                 except (BrokenPipeError, OSError) as e:
@@ -2682,7 +2719,7 @@ class nyaasi(object):
             next_process += 1
 
         # ALARM 6 (Advisory): Surface any close near-misses (80%..89.9%) or un-added franchise seasons
-        if ENABLE_UNMATCHED_ADVISORY_ALARM and not abort_event.is_set() and anilist_matcher is not None:
+        if ENABLE_UNMATCHED_ADVISORY_ALARM and not abort_event.is_set() and use_anilist and anilist_matcher is not None:
             if advisory_near_misses:
                 sample = "; ".join("{0} ({1:.0f}% vs {2})".format(nm[:45], sc, trm[:30]) for sc, nm, trm in advisory_near_misses[:3])
                 self._emit_ui_alarm(

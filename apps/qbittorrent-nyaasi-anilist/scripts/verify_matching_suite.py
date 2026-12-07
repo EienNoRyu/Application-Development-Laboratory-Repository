@@ -454,9 +454,14 @@ def main():
             for lkey in ("I14_dec6_7_with_al", "I14_dec5_6_with_al", "I14_dec5_6_no_al"):
                 if lkey in by_key:
                     raw_names = [n for n in by_key[lkey]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
-                    idxs = [extract_seq_index(n) for n in raw_names]
-                    expected_seq = list(range(1, len(raw_names) + 1))
-                    seq_ok = (len(raw_names) > 0 and idxs == expected_seq)
+                    if lkey.endswith("_no_al") and getattr(nyaasi, "AUTO_SELECT_MATCHED", False):
+                        badge = str(getattr(nyaasi, "AUTO_SELECT_BADGE", "[★]")).strip()
+                        target_names = [n for n in raw_names if n.startswith(badge + " ")]
+                    else:
+                        target_names = raw_names
+                    idxs = [extract_seq_index(n) for n in target_names]
+                    expected_seq = list(range(1, len(target_names) + 1))
+                    seq_ok = (len(target_names) > 0 and idxs == expected_seq)
                     live_num_details[lkey] = {
                         "count": len(raw_names),
                         "first": raw_names[0][:60] if raw_names else "",
@@ -482,10 +487,15 @@ def main():
             '<td><a href="magnet:?xt=urn:btih:222">m</a></td><td>1.2 GiB</td><td data-timestamp="1796578700">d</td><td>100</td><td>5</td></tr>'
             '</tbody></table>'
         )
-        nyaasi.SHOW_RESULT_INDEX = True
-        em_on, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: sample_html if "&p=1" in u else "<table><tbody></tbody></table>")
-        nyaasi.SHOW_RESULT_INDEX = False
-        em_off, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: sample_html if "&p=1" in u else "<table><tbody></tbody></table>")
+        orig_auto_sel = nyaasi.AUTO_SELECT_MATCHED
+        nyaasi.AUTO_SELECT_MATCHED = False
+        try:
+            nyaasi.SHOW_RESULT_INDEX = True
+            em_on, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: sample_html if "&p=1" in u else "<table><tbody></tbody></table>")
+            nyaasi.SHOW_RESULT_INDEX = False
+            em_off, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: sample_html if "&p=1" in u else "<table><tbody></tbody></table>")
+        finally:
+            nyaasi.AUTO_SELECT_MATCHED = orig_auto_sel
         n_tests["N03_toggle_on_vs_off_unit"] = {
             "passed": (
                 len(em_on) == 2 and em_on[0]["name"].startswith("[1] ") and em_on[1]["name"].startswith("[2] ")
@@ -500,7 +510,84 @@ def main():
     all_num_ok = all(v["passed"] for v in n_tests.values())
     report["numbering_feature_tests"] = {"passed": all_num_ok, "cases": n_tests}
 
-    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok and all_num_ok)
+    # 7. Issue #16 Discrete Verification: Post-Search Auto-Selection of AniList-Matched Torrents (AS01-AS04)
+    as_tests = {}
+    orig_auto = nyaasi.AUTO_SELECT_MATCHED
+    orig_idx = nyaasi.SHOW_RESULT_INDEX
+    badge = str(getattr(nyaasi, "AUTO_SELECT_BADGE", "[★]")).strip()
+    try:
+        as_tests["AS01_user_settings_exist_and_default_true"] = {
+            "passed": hasattr(nyaasi, "AUTO_SELECT_MATCHED") and bool(orig_auto) is True and bool(badge),
+            "AUTO_SELECT_MATCHED": orig_auto,
+            "AUTO_SELECT_BADGE": badge,
+        }
+
+        live_as_ok = True
+        as_live_info = {}
+        if nova2_path and os.path.isfile(nova2_path) and "I14_dec5_6_no_al" in by_key and "I14_dec5_6_with_al" in by_key:
+            raw_no_al = [n for n in by_key["I14_dec5_6_no_al"]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
+            raw_with_al = [n for n in by_key["I14_dec5_6_with_al"]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
+            auto_sel_rows = [n for n in raw_no_al if n.startswith(badge + " ")]
+            unbadged_rows = [n for n in raw_no_al if not n.startswith(badge + " ")]
+            set_auto = {strip_display_prefix(n) for n in auto_sel_rows}
+            set_al = {strip_display_prefix(n) for n in raw_with_al}
+            idxs_auto = [extract_seq_index(n) for n in auto_sel_rows]
+            parity_ok = (len(auto_sel_rows) == len(raw_with_al) and set_auto == set_al and idxs_auto == list(range(1, len(auto_sel_rows) + 1)) and len(unbadged_rows) > 0)
+            as_live_info = {
+                "total_unfiltered": len(raw_no_al),
+                "auto_selected_count": len(auto_sel_rows),
+                "with_al_count": len(raw_with_al),
+                "unbadged_non_match_count": len(unbadged_rows),
+                "exact_1_to_1_set_parity": set_auto == set_al,
+                "monotonic_1_to_N": idxs_auto == list(range(1, len(auto_sel_rows) + 1)),
+                "sample_auto_selected": auto_sel_rows[:3],
+                "sample_unbadged": unbadged_rows[:2],
+            }
+            live_as_ok = parity_ok
+        as_tests["AS02_live_nova2_post_search_auto_select_parity"] = {"passed": live_as_ok, "details": as_live_info}
+
+        mix_html = (
+            '<table><tbody>'
+            '<tr class="default"><td></td><td><a href="/view/10" title="[SubsPlease] Hotel Inhumans S2 - 10 (1080p).mkv">t1</a></td>'
+            '<td><a href="magnet:?xt=urn:btih:aaa">m</a></td><td>1.2 GiB</td><td data-timestamp="1796578740">d</td><td>100</td><td>5</td></tr>'
+            '<tr class="default"><td></td><td><a href="/view/11" title="[SubsPlease] Detective Conan - 1222 (1080p).mkv">t2</a></td>'
+            '<td><a href="magnet:?xt=urn:btih:bbb">m</a></td><td>1.2 GiB</td><td data-timestamp="1796578700">d</td><td>100</td><td>5</td></tr>'
+            '</tbody></table>'
+        )
+        nyaasi.AUTO_SELECT_MATCHED = True
+        nyaasi.SHOW_RESULT_INDEX = True
+        em_as_on, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: mix_html if "&p=1" in u else "<table><tbody></tbody></table>", mock_load=lambda: cache)
+        nyaasi.AUTO_SELECT_MATCHED = True
+        nyaasi.SHOW_RESULT_INDEX = False
+        em_as_noidx, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: mix_html if "&p=1" in u else "<table><tbody></tbody></table>", mock_load=lambda: cache)
+        as_tests["AS03_unit_mixed_matched_and_unmatched_toggles"] = {
+            "passed": (
+                len(em_as_on) == 2
+                and em_as_on[0]["name"].startswith(badge + " [1] ")
+                and not em_as_on[1]["name"].startswith(badge)
+                and len(em_as_noidx) == 2
+                and em_as_noidx[0]["name"].startswith(badge + " [SubsPlease]")
+                and not em_as_noidx[1]["name"].startswith(badge)
+            ),
+            "auto_on_idx_on": [r["name"] for r in em_as_on],
+            "auto_on_idx_off": [r["name"] for r in em_as_noidx],
+        }
+
+        nyaasi.AUTO_SELECT_MATCHED = True
+        nyaasi.SHOW_RESULT_INDEX = True
+        em_fb, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: mix_html if "&p=1" in u else "<table><tbody></tbody></table>", mock_load=lambda: {})
+        as_tests["AS04_graceful_fallback_empty_cache_unfiltered"] = {
+            "passed": (len(em_fb) == 2 and not any("NYAASI ALARM" in r["name"] for r in em_fb) and em_fb[0]["name"].startswith("[1] ")),
+            "emitted": [r["name"] for r in em_fb],
+        }
+    finally:
+        nyaasi.AUTO_SELECT_MATCHED = orig_auto
+        nyaasi.SHOW_RESULT_INDEX = orig_idx
+
+    all_as_ok = all(v["passed"] for v in as_tests.values())
+    report["auto_select_feature_tests"] = {"passed": all_as_ok, "cases": as_tests}
+
+    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok and all_num_ok and all_as_ok)
 
     with open(out_report, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)

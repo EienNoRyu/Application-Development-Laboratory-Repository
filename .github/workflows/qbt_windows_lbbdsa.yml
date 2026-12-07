@@ -136,7 +136,7 @@ jobs:
           @"
           @echo off
           call "$vcvars" >nul
-          cl /nologo /std:c++20 /O2 /EHsc /MT /DUNICODE /D_UNICODE /I"$incDir" "$absSrc" "$staticLib" user32.lib ole32.lib shell32.lib shlwapi.lib advapi32.lib dwmapi.lib /link /SUBSYSTEM:WINDOWS /OUT:"$outExe"
+          cl /nologo /std:c++20 /O2 /EHsc /MT /DUNICODE /D_UNICODE /I"$incDir" "$absSrc" "$staticLib" user32.lib gdi32.lib ole32.lib shell32.lib shlwapi.lib advapi32.lib dwmapi.lib /link /SUBSYSTEM:WINDOWS /OUT:"$outExe"
           "@ | Set-Content -Path $buildBat -Encoding ASCII
 
           cmd /c "$buildBat"

@@ -13,14 +13,15 @@ import urllib.parse
 
 import re
 
-_DISPLAY_PREFIX_RE = re.compile(r'^(?:\[\u2605\]\s*)?(?:\[(\d+)\]\s+)?')
+_BOLD_TO_ASCII = str.maketrans("𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗", "0123456789")
+_DISPLAY_PREFIX_RE = re.compile(r'^(?:(?:\[\u2605\]|🌟|⭐|★)\s*)?(?:\[([0-9𝟎-𝟗]+)\]\s+)?')
 
 def strip_display_prefix(name):
     return _DISPLAY_PREFIX_RE.sub('', name or '', count=1)
 
 def extract_seq_index(name):
-    m = re.match(r'^(?:\[\u2605\]\s*)?\[(\d+)\]\s+', name or '')
-    return int(m.group(1)) if m else None
+    m = re.match(r'^(?:(?:\[\u2605\]|🌟|⭐|★)\s*)?\[([0-9𝟎-𝟗]+)\]\s+', name or '')
+    return int(m.group(1).translate(_BOLD_TO_ASCII)) if m else None
 
 def run_nova2_query(nova2_path, engines_dir, query, timeout_sec=180):
     """Run a real live search through qBittorrent's native nova2.py engine."""
@@ -498,8 +499,8 @@ def main():
             nyaasi.AUTO_SELECT_MATCHED = orig_auto_sel
         n_tests["N03_toggle_on_vs_off_unit"] = {
             "passed": (
-                len(em_on) == 2 and em_on[0]["name"].startswith("[1] ") and em_on[1]["name"].startswith("[2] ")
-                and len(em_off) == 2 and not em_off[0]["name"].startswith("[1] ") and not em_off[1]["name"].startswith("[2] ")
+                len(em_on) == 2 and extract_seq_index(em_on[0]["name"]) == 1 and extract_seq_index(em_on[1]["name"]) == 2
+                and len(em_off) == 2 and extract_seq_index(em_off[0]["name"]) is None and extract_seq_index(em_off[1]["name"]) is None
             ),
             "on_names": [r["name"] for r in em_on],
             "off_names": [r["name"] for r in em_off],
@@ -563,7 +564,7 @@ def main():
         as_tests["AS03_unit_mixed_matched_and_unmatched_toggles"] = {
             "passed": (
                 len(em_as_on) == 2
-                and em_as_on[0]["name"].startswith(badge + " [1] ")
+                and em_as_on[0]["name"].startswith(badge + " [") and extract_seq_index(em_as_on[0]["name"]) == 1
                 and not em_as_on[1]["name"].startswith(badge)
                 and len(em_as_noidx) == 2
                 and em_as_noidx[0]["name"].startswith(badge + " [SubsPlease]")
@@ -577,7 +578,7 @@ def main():
         nyaasi.SHOW_RESULT_INDEX = True
         em_fb, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: mix_html if "&p=1" in u else "<table><tbody></tbody></table>", mock_load=lambda: {})
         as_tests["AS04_graceful_fallback_empty_cache_unfiltered"] = {
-            "passed": (len(em_fb) == 2 and not any("NYAASI ALARM" in r["name"] for r in em_fb) and em_fb[0]["name"].startswith("[1] ")),
+            "passed": (len(em_fb) == 2 and not any("NYAASI ALARM" in r["name"] for r in em_fb) and extract_seq_index(em_fb[0]["name"]) == 1),
             "emitted": [r["name"] for r in em_fb],
         }
     finally:
@@ -587,7 +588,65 @@ def main():
     all_as_ok = all(v["passed"] for v in as_tests.values())
     report["auto_select_feature_tests"] = {"passed": all_as_ok, "cases": as_tests}
 
-    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok and all_num_ok and all_as_ok)
+    # 8. Issue #19 (Windows Explorer Natural Sort Order) & Issue #20 (Bracketless Star + Bold Index)
+    v38_tests = {}
+    # NS01: Verify natural sort helper matches Windows Explorer order (ep 2 < ep 10, [Erai-raws] < [SubsPlease] < [ToonsHub] < Blue Box)
+    sample_unsorted = [
+        "Overgeared S01E11",
+        "[ToonsHub] Blue Box S02E09",
+        "[Erai-raws] Show - 10",
+        "[Erai-raws] Show - 2",
+        "[SubsPlease] Dark Summoner - 10",
+        "Blue Box S02E09",
+    ]
+    sorted_nat = nyaasi._windows_natural_sort(sample_unsorted, key_fn=lambda x: x)
+    v38_tests["NS01_natural_sort_order_unit"] = {
+        "passed": (
+            sorted_nat.index("[Erai-raws] Show - 2") < sorted_nat.index("[Erai-raws] Show - 10")
+            and sorted_nat.index("[Erai-raws] Show - 10") < sorted_nat.index("[SubsPlease] Dark Summoner - 10")
+            and sorted_nat.index("[SubsPlease] Dark Summoner - 10") < sorted_nat.index("[ToonsHub] Blue Box S02E09")
+            and sorted_nat.index("[ToonsHub] Blue Box S02E09") < sorted_nat.index("Blue Box S02E09")
+            and sorted_nat.index("Blue Box S02E09") < sorted_nat.index("Overgeared S01E11")
+        ),
+        "win32_strcmp_active": nyaasi._WIN_STRCMP_LOGICAL is not None,
+        "sorted_sample": sorted_nat,
+    }
+
+    # NS02: Live Windows nova2.py auto-selected entries are in exact Windows Explorer Natural Sort Order!
+    ns_live_ok = True
+    ns_live_info = {}
+    if nova2_path and os.path.isfile(nova2_path) and "I14_dec5_6_no_al" in by_key:
+        raw_no_al = [n for n in by_key["I14_dec5_6_no_al"]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
+        auto_rows = [n for n in raw_no_al if n.startswith(badge + " ")]
+        stripped_auto = [strip_display_prefix(n) for n in auto_rows]
+        expected_nat = nyaasi._windows_natural_sort(stripped_auto, key_fn=lambda x: x)
+        ns_live_ok = (len(stripped_auto) > 0 and stripped_auto == expected_nat)
+        ns_live_info = {
+            "count": len(stripped_auto),
+            "exact_natural_order": ns_live_ok,
+            "first_3": auto_rows[:3],
+            "last_2": auto_rows[-2:],
+        }
+    v38_tests["NS02_live_nova2_natural_sort_order"] = {"passed": ns_live_ok, "details": ns_live_info}
+
+    # BV01: Bracketless star badge & bold Unicode digit formatting
+    v38_tests["BV01_bracketless_star_and_bold_digits"] = {
+        "passed": (
+            "[" not in badge and "]" not in badge
+            and bool(getattr(nyaasi, "BOLD_RESULT_INDEX", False)) is True
+            and nyaasi._format_seq_number(1, 37, True) == "𝟎𝟏"
+            and nyaasi._format_seq_number(37, 37, True) == "𝟑𝟕"
+            and nyaasi._format_seq_number(1, 37, False) == "1"
+        ),
+        "badge": badge,
+        "bold_1_of_37": nyaasi._format_seq_number(1, 37, True),
+        "bold_37_of_37": nyaasi._format_seq_number(37, 37, True),
+    }
+
+    all_v38_ok = all(v["passed"] for v in v38_tests.values())
+    report["v38_natural_sort_and_visual_tests"] = {"passed": all_v38_ok, "cases": v38_tests}
+
+    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok and all_num_ok and all_as_ok and all_v38_ok)
 
     with open(out_report, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)

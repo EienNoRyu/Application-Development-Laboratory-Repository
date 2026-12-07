@@ -61,6 +61,26 @@ function Run-QbtSearch([IntPtr]$Hwnd, [string]$Query, [int]$WaitSec, [string]$Ou
     Capture-Screen $OutPng
 }
 
+# Start live desktop MP4 video recording via ffmpeg (gdigrab)
+$videoPath = Join-Path $OutDir "qbt_lbbdsa_gui_recording.mp4"
+$ffmpegCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
+$ffmpegProc = $null
+if ($ffmpegCmd) {
+    Write-Host "[VIDEO] Starting ffmpeg gdigrab desktop recording -> $videoPath"
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ffmpegCmd.Source
+    $psi.Arguments = "-y -f gdigrab -framerate 4 -i desktop -vf pad=ceil(iw/2)*2:ceil(ih/2)*2 -c:v libx264 -preset ultrafast -crf 26 -pix_fmt yuv420p -movflags +faststart `"$videoPath`""
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.CreateNoWindow = $true
+    $ffmpegProc = [System.Diagnostics.Process]::Start($psi)
+    Start-Sleep -Seconds 2
+} else {
+    Write-Host "[VIDEO] WARNING: ffmpeg not found on PATH; video recording skipped."
+}
+
 Write-Host "[GUI] Launching portable Windows qBittorrent: $QbtExe"
 $proc = Start-Process -FilePath $QbtExe -PassThru
 
@@ -89,12 +109,16 @@ try {
     [Win32Helper]::LeftClick(152, 100)
     Start-Sleep -Seconds 2
 
-    # 4 Complex Live Stress Searches inside real Windows qBittorrent v5.3.1 GUI
-    Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 30-11-2026" 16 (Join-Path $OutDir "02_qbt_7day_no_al.png")
-    Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 30-11-2026" 18 (Join-Path $OutDir "03_qbt_7day_with_al.png")
-    Run-QbtSearch $hwnd "judas | ember | asw 1080p -al -f 06-12-2026 -t 01-11-2026" 16 (Join-Path $OutDir "04_qbt_judas_ember_asw_al.png")
+    # Live Searches inside real Windows qBittorrent v5.3.1 GUI:
+    # 1) User's exact Tab 1 query (Dec 6-7 UTC with -al -> 37 results)
+    Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 07-12-2026 -t 06-12-2026" 16 (Join-Path $OutDir "02_qbt_dec6_7_with_al.png")
+    # 2) User's exact Dec 5-6 UTC query WITH -al (~74-75 results, proving exact 1:1 parity on matching dates)
+    Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 05-12-2026" 18 (Join-Path $OutDir "03_qbt_dec5_6_with_al.png")
+    # 3) User's exact Tab 2 query (Dec 5-6 UTC WITHOUT -al -> 202 results; shows v3.5 unnumbered/unbadged vs v3.6 [★] [1]..[N])
+    Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026" 16 (Join-Path $OutDir "04_qbt_dec5_6_no_al.png")
+    # 4) Deep 30-day binary-search bisect stress test with -al
     Run-QbtSearch $hwnd "subsplease 1080p -al -f 05-11-2026 -t 01-11-2026" 18 (Join-Path $OutDir "05_qbt_deep_30d_bisect_al.png")
-    # Live Fail-Fast UI Alarm visual proof inside real Windows qBittorrent v5.3.1
+    # 5) Live Fail-Fast UI Alarm visual proof inside real Windows qBittorrent v5.3.1
     Run-QbtSearch $hwnd "subsplease 1080p -f 99-99-2026" 6 (Join-Path $OutDir "06_qbt_alarm_invalid_date.png")
 }
 finally {
@@ -102,4 +126,24 @@ finally {
     & taskkill /F /T /IM qbittorrent.exe 2>$null | Out-Null
     Start-Sleep -Seconds 2
     Write-Host "[GUI] qBittorrent terminated cleanly."
+
+    if ($ffmpegProc -ne $null) {
+        try {
+            if (-not $ffmpegProc.HasExited) {
+                $ffmpegProc.StandardInput.WriteLine("q")
+                $ffmpegProc.StandardInput.Flush()
+                if (-not $ffmpegProc.WaitForExit(15000)) {
+                    $ffmpegProc.Kill()
+                }
+            }
+        } catch {
+            try { $ffmpegProc.Kill() } catch {}
+        }
+        if (Test-Path $videoPath) {
+            $vsz = (Get-Item $videoPath).Length
+            Write-Host "[VIDEO] Saved MP4 recording: $videoPath ($vsz bytes)"
+        } else {
+            Write-Host "[VIDEO] WARNING: MP4 recording file not found after ffmpeg stop."
+        }
+    }
 }

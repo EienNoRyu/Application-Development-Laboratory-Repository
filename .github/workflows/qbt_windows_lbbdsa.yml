@@ -2,11 +2,20 @@ name: Windows qBittorrent LBBDSA & Permanent Branch Cache
 
 on:
   push:
-    branches: [ "Master" ]
+    branches: [ "Master", "qbittorrent-nyaasi-anilist" ]
     paths:
       - "apps/qbittorrent-nyaasi-anilist/**"
       - ".github/workflows/qbt_windows_lbbdsa.yml"
   workflow_dispatch:
+    inputs:
+      release_tag_override:
+        description: "Optional custom GitHub Release tag (e.g. v3.5-issue14-before-fix-evidence)"
+        required: false
+        default: ""
+      is_prerelease:
+        description: "Mark release as prerelease (true/false)"
+        required: false
+        default: "false"
 
 permissions:
   contents: write
@@ -16,18 +25,30 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - name: Checkout Master (SHA-256 native)
+      - name: Checkout Target Branch (SHA-256 native)
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git clone --branch Master --single-branch "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" .
+          $targetBranch = "${{ github.ref_name }}"
+          Write-Host "[CHECKOUT] Cloning branch: $targetBranch"
+          git clone --branch $targetBranch --single-branch "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" .
           git status
 
       - name: Setup Python 3.12
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+
+      - name: Verify ffmpeg for Mandatory MP4 Video Capture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            Write-Host "[VIDEO] Installing ffmpeg via chocolatey..."
+            choco install ffmpeg --no-progress -y
+          }
+          ffmpeg -version | Select-Object -First 1
 
       - name: Restore or Install Portable Windows qBittorrent (qbt-install-cache)
         shell: pwsh
@@ -73,7 +94,7 @@ jobs:
           "QBT_CACHE_ZIP=$cacheZip" | Out-File -FilePath $env:GITHUB_ENV -Append
           "QBT_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Initialize Portable Profile & Install nyaasi.py v3.5 + Sanitized Cache
+      - name: Initialize Portable Profile & Install nyaasi.py + Sanitized Cache
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -84,6 +105,11 @@ jobs:
           $novaDir = "$dataDir\nova3"
           $enginesDir = "$novaDir\engines"
           New-Item -ItemType Directory -Force -Path $cfgDir, $enginesDir | Out-Null
+
+          $verMatch = Select-String -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -Pattern '^#VERSION:\s*([0-9]+\.[0-9]+)' | Select-Object -First 1
+          $pluginVer = if ($verMatch) { $verMatch.Matches[0].Groups[1].Value } else { "3.6" }
+          $pluginVerUnder = $pluginVer.Replace(".", "_")
+          Write-Host "[PLUGIN] Detected nyaasi.py version: $pluginVer"
 
           @"
           [LegalNotice]
@@ -109,11 +135,13 @@ jobs:
           $nova2 = "$novaDir\nova2.py"
           Write-Host "[INIT] nova2.py exists: $(Test-Path $nova2)"
 
+          "PLUGIN_VERSION=$pluginVer" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "PLUGIN_VERSION_UNDER=$pluginVerUnder" | Out-File -FilePath $env:GITHUB_ENV -Append
           "QBT_ENGINES_DIR=$enginesDir" | Out-File -FilePath $env:GITHUB_ENV -Append
           "QBT_NOVA2_PATH=$nova2" | Out-File -FilePath $env:GITHUB_ENV -Append
           "QBT_PROFILE_DIR=$profileDir" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Programmatic LBBDSA (170-Torrent Replay + 3 Edge Cases + Live Windows nova2.py)
+      - name: Programmatic LBBDSA (Replay + Edge Cases + Live Windows nova2.py)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -121,7 +149,7 @@ jobs:
           $env:LBBDSA_REPORT_PATH = (Resolve-Path "lbbdsa_out").Path + "\lbbdsa_programmatic_report.json"
           python apps\qbittorrent-nyaasi-anilist\scripts\verify_matching_suite.py
 
-      - name: Graphical LBBDSA (Real Windows qBittorrent Desktop GUI + Live Search Screenshots)
+      - name: Graphical LBBDSA (Real Windows qBittorrent GUI + Screenshots + MP4 Video)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -131,17 +159,25 @@ jobs:
           if (Test-Path $logFile) {
             Copy-Item -Path $logFile -Destination (Join-Path $outDir "nyaasi_plugin.log") -Force
           }
+          $mp4 = Join-Path $outDir "qbt_lbbdsa_gui_recording.mp4"
+          if (-not (Test-Path $mp4) -or ((Get-Item $mp4).Length -lt 50000)) {
+            throw "Mandatory MP4 video recording missing or too small: $mp4"
+          }
           Get-ChildItem -Path $outDir | Format-Table Name, Length
 
-      - name: Package Archives & Push to Respective Permanent Cache Branches
+      - name: Package Archives & Push to Permanent Cache Branches + Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG_OVERRIDE: ${{ inputs.release_tag_override }}
+          IS_PRERELEASE: ${{ inputs.is_prerelease }}
         run: |
           $ErrorActionPreference = "Stop"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          $pluginVer = $env:PLUGIN_VERSION
+          $pluginVerUnder = $env:PLUGIN_VERSION_UNDER
           $stage = "C:\branch_stage"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
@@ -151,8 +187,11 @@ jobs:
           $logsZip = "$stage\qbt_lbbdsa_logs_and_screenshots.zip"
           Compress-Archive -Path "lbbdsa_out\*" -DestinationPath $logsZip -CompressionLevel Optimal -Force
 
-          $pluginZip = "$stage\nyaasi_anilist_plugin_v3_5.zip"
+          $pluginZipName = "nyaasi_anilist_plugin_v${pluginVerUnder}.zip"
+          $pluginZip = "$stage\$pluginZipName"
           Compress-Archive -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -DestinationPath $pluginZip -CompressionLevel Optimal -Force
+
+          $mp4File = (Resolve-Path "lbbdsa_out\qbt_lbbdsa_gui_recording.mp4").Path
 
           function Push-ArchiveBranch([string]$BranchName, [string]$ZipFile, [string]$ZipName, [string]$Note) {
             $tmp = "C:\push_$BranchName"
@@ -167,7 +206,7 @@ jobs:
               size_bytes = $sz
               sha256 = $sha
               qbt_version = $env:QBT_VERSION
-              plugin_version = "3.5"
+              plugin_version = $pluginVer
               updated_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
               note = $Note
             } | ConvertTo-Json -Depth 4 | Set-Content -Path "$tmp\manifest.json" -Encoding UTF8
@@ -191,20 +230,28 @@ jobs:
             gh release create qbt-install-cache $env:QBT_CACHE_ZIP --prerelease --title "qBittorrent Win64 Permanent Cache" --notes "Portable Windows qBittorrent cache" --clobber
           }
 
-          Push-ArchiveBranch "qbt-settings-cache" $settingsZip "qbt_settings_and_cache.zip" "Archived portable qBittorrent settings, nyaasi.py v3.5, and sanitized AniList title cache"
-          Push-ArchiveBranch "qbt-lbbdsa-logs" $logsZip "qbt_lbbdsa_logs_and_screenshots.zip" "Archived Windows VM LBBDSA programmatic JSON report, nyaasi_plugin.log, and live GUI screenshots"
+          Push-ArchiveBranch "qbt-settings-cache" $settingsZip "qbt_settings_and_cache.zip" "Archived portable qBittorrent settings, nyaasi.py v$pluginVer, and sanitized AniList title cache"
+          Push-ArchiveBranch "qbt-lbbdsa-logs" $logsZip "qbt_lbbdsa_logs_and_screenshots.zip" "Archived Windows VM LBBDSA programmatic JSON report, nyaasi_plugin.log, live GUI screenshots, and MP4 video recording"
 
           $shaPlugin = (Get-FileHash -Path $pluginZip -Algorithm SHA256).Hash.ToLower()
-          "$shaPlugin  nyaasi_anilist_plugin_v3_5.zip" | Set-Content -Path "$stage\SHA256SUMS.txt" -Encoding ASCII
+          "$shaPlugin  $pluginZipName" | Set-Content -Path "$stage\SHA256SUMS.txt" -Encoding ASCII
           $issueLines = gh issue list --state all --limit 25 --json number,title,state --jq '.[] | "- #\(.number) [\(.state)] \(.title)"' 2>$null
           $relNotes = @(
-            "Verified on windows-latest with real portable qBittorrent $env:QBT_VERSION (170/170 deterministic replay + live Nyaa.si complex searches + live GUI screenshots).",
+            "Verified on windows-latest with real portable qBittorrent $env:QBT_VERSION (deterministic replay + live Nyaa.si complex searches + live GUI screenshots + MP4 desktop video recording).",
             "",
             "### Tracked GitHub Issues",
             ($issueLines -join "`n")
           ) -join "`n"
           $relNotes | Set-Content -Path "$stage\release_notes.md" -Encoding UTF8
-          gh release delete "v3.5-lbbdsa-verified" --yes --cleanup-tag 2>$null
-          gh release create "v3.5-lbbdsa-verified" $pluginZip $logsZip "$stage\SHA256SUMS.txt" `
-            --title "Nyaa.si AniList Plugin v3.5 (Windows qBittorrent LBBDSA Verified)" `
+
+          $relTag = if ($env:RELEASE_TAG_OVERRIDE -and $env:RELEASE_TAG_OVERRIDE.Trim() -ne "") { $env:RELEASE_TAG_OVERRIDE.Trim() } else { "v${pluginVer}-lbbdsa-verified" }
+          $relTitle = if ($env:RELEASE_TAG_OVERRIDE -and $env:RELEASE_TAG_OVERRIDE.Trim() -ne "") { "Nyaa.si AniList Plugin v$pluginVer ($relTag)" } else { "Nyaa.si AniList Plugin v$pluginVer (Windows qBittorrent LBBDSA Verified)" }
+          $preArgs = @()
+          if ($env:IS_PRERELEASE -eq "true") {
+            $preArgs += "--prerelease"
+          }
+          gh release delete $relTag --yes --cleanup-tag 2>$null
+          gh release create $relTag $pluginZip $logsZip $mp4File "$stage\SHA256SUMS.txt" `
+            @preArgs `
+            --title $relTitle `
             --notes-file "$stage\release_notes.md"

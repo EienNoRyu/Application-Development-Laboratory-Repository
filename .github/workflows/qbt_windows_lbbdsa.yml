@@ -2,7 +2,7 @@ name: Windows qBittorrent LBBDSA & Parent Branch Cache
 
 on:
   push:
-    branches: [ "Master", "qbittorrent-nyaasi-anilist" ]
+    branches: [ "qbittorrent-nyaasi-anilist" ]
     paths:
       - "apps/qbittorrent-nyaasi-anilist/nyaasi.py"
       - "apps/qbittorrent-nyaasi-anilist/scripts/**"
@@ -36,7 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $targetBranch = "${{ github.ref_name }}"
+          $targetBranch = "qbittorrent-nyaasi-anilist"
           Write-Host "[CHECKOUT] Cloning branch: $targetBranch"
           git clone --branch $targetBranch --single-branch "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" .
           git status

@@ -14,14 +14,27 @@ import urllib.parse
 import re
 
 _BOLD_TO_ASCII = str.maketrans("𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗", "0123456789")
-_DISPLAY_PREFIX_RE = re.compile(r'^(?:(?:\[\u2605\]|🌟|⭐|★)\s*)?(?:\[([0-9𝟎-𝟗]+)\]\s+)?')
+_DISPLAY_PREFIX_RE = re.compile(
+    r'^(?:#\s+(?:\[([0-9𝟎-𝟗]+)\]\s+)?(?:\[\u2605\]|🌟|⭐|★)\s+|'
+    r'(?:(?:\[\u2605\]|🌟|⭐|★)\s+)?\[([0-9𝟎-𝟗]+)\]\s+|'
+    r'(?:\[\u2605\]|🌟|⭐|★)\s+)'
+)
 
 def strip_display_prefix(name):
     return _DISPLAY_PREFIX_RE.sub('', name or '', count=1)
 
 def extract_seq_index(name):
-    m = re.match(r'^(?:(?:\[\u2605\]|🌟|⭐|★)\s*)?\[([0-9𝟎-𝟗]+)\]\s+', name or '')
-    return int(m.group(1).translate(_BOLD_TO_ASCII)) if m else None
+    m = _DISPLAY_PREFIX_RE.match(name or '')
+    if not m:
+        return None
+    raw_num = m.group(1) or m.group(2)
+    return int(raw_num.translate(_BOLD_TO_ASCII)) if raw_num else None
+
+def is_auto_selected_row(name, badge, pin_top=True):
+    s = name or ''
+    if pin_top:
+        return s.startswith('# ') and ((badge + ' ') in s[:24])
+    return s.startswith(badge + ' ')
 
 def run_nova2_query(nova2_path, engines_dir, query, timeout_sec=180):
     """Run a real live search through qBittorrent's native nova2.py engine."""
@@ -456,8 +469,9 @@ def main():
                 if lkey in by_key:
                     raw_names = [n for n in by_key[lkey]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
                     if lkey.endswith("_no_al") and getattr(nyaasi, "AUTO_SELECT_MATCHED", False):
-                        badge = str(getattr(nyaasi, "AUTO_SELECT_BADGE", "[★]")).strip()
-                        target_names = [n for n in raw_names if n.startswith(badge + " ")]
+                        badge = str(getattr(nyaasi, "AUTO_SELECT_BADGE", "🌟")).strip()
+                        pin_top = bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False))
+                        target_names = [n for n in raw_names if is_auto_selected_row(n, badge, pin_top)]
                     else:
                         target_names = raw_names
                     idxs = [extract_seq_index(n) for n in target_names]
@@ -528,8 +542,9 @@ def main():
         if nova2_path and os.path.isfile(nova2_path) and "I14_dec5_6_no_al" in by_key and "I14_dec5_6_with_al" in by_key:
             raw_no_al = [n for n in by_key["I14_dec5_6_no_al"]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
             raw_with_al = [n for n in by_key["I14_dec5_6_with_al"]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
-            auto_sel_rows = [n for n in raw_no_al if n.startswith(badge + " ")]
-            unbadged_rows = [n for n in raw_no_al if not n.startswith(badge + " ")]
+            pin_top = bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False))
+            auto_sel_rows = [n for n in raw_no_al if is_auto_selected_row(n, badge, pin_top)]
+            unbadged_rows = [n for n in raw_no_al if not is_auto_selected_row(n, badge, pin_top)]
             set_auto = {strip_display_prefix(n) for n in auto_sel_rows}
             set_al = {strip_display_prefix(n) for n in raw_with_al}
             idxs_auto = [extract_seq_index(n) for n in auto_sel_rows]
@@ -564,11 +579,13 @@ def main():
         as_tests["AS03_unit_mixed_matched_and_unmatched_toggles"] = {
             "passed": (
                 len(em_as_on) == 2
-                and em_as_on[0]["name"].startswith(badge + " [") and extract_seq_index(em_as_on[0]["name"]) == 1
-                and not em_as_on[1]["name"].startswith(badge)
+                and is_auto_selected_row(em_as_on[0]["name"], badge, bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False)))
+                and extract_seq_index(em_as_on[0]["name"]) == 1
+                and not is_auto_selected_row(em_as_on[1]["name"], badge, bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False)))
                 and len(em_as_noidx) == 2
-                and em_as_noidx[0]["name"].startswith(badge + " [SubsPlease]")
-                and not em_as_noidx[1]["name"].startswith(badge)
+                and is_auto_selected_row(em_as_noidx[0]["name"], badge, bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False)))
+                and em_as_noidx[0]["name"].endswith(badge + " [SubsPlease] Hotel Inhumans S2 - 10 (1080p).mkv")
+                and not is_auto_selected_row(em_as_noidx[1]["name"], badge, bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False)))
             ),
             "auto_on_idx_on": [r["name"] for r in em_as_on],
             "auto_on_idx_off": [r["name"] for r in em_as_noidx],
@@ -617,7 +634,7 @@ def main():
     ns_live_info = {}
     if nova2_path and os.path.isfile(nova2_path) and "I14_dec5_6_no_al" in by_key:
         raw_no_al = [n for n in by_key["I14_dec5_6_no_al"]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
-        auto_rows = [n for n in raw_no_al if n.startswith(badge + " ")]
+        auto_rows = [n for n in raw_no_al if is_auto_selected_row(n, badge, bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False)))]
         stripped_auto = [strip_display_prefix(n) for n in auto_rows]
         expected_nat = nyaasi._windows_natural_sort(stripped_auto, key_fn=lambda x: x)
         ns_live_ok = (len(stripped_auto) > 0 and stripped_auto == expected_nat)
@@ -646,7 +663,84 @@ def main():
     all_v38_ok = all(v["passed"] for v in v38_tests.values())
     report["v38_natural_sort_and_visual_tests"] = {"passed": all_v38_ok, "cases": v38_tests}
 
-    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok and all_num_ok and all_as_ok and all_v38_ok)
+    # 9. Issue #21 (v3.9): Explicit Top-Pinning Under Windows CompareStringEx / Qt QCollator
+    v39_tests = {}
+    win_compare_ex = None
+    if os.name == "nt":
+        try:
+            import ctypes as _ct
+            _k32 = _ct.windll.kernel32
+            _k32.CompareStringEx.argtypes = [
+                _ct.c_wchar_p, _ct.c_uint32,
+                _ct.c_wchar_p, _ct.c_int,
+                _ct.c_wchar_p, _ct.c_int,
+                _ct.c_void_p, _ct.c_void_p, _ct.c_ssize_t,
+            ]
+            _k32.CompareStringEx.restype = _ct.c_int
+            def _win_cmp_ex(a, b):
+                # NORM_IGNORECASE=0x1, SORT_DIGITSASNUMBERS=0x8 (exact Qt 6 QCollator Windows flags)
+                r = _k32.CompareStringEx("en-US", 0x00000001 | 0x00000008, str(a), -1, str(b), -1, None, None, 0)
+                return r - 2  # CSTR_LESS_THAN=1 -> -1, EQUAL=2 -> 0, GREATER=3 -> +1
+            win_compare_ex = _win_cmp_ex
+        except Exception:
+            win_compare_ex = None
+
+    from functools import cmp_to_key as _cmp_to_key
+    def _qbt_name_sort(items):
+        if win_compare_ex is not None:
+            return sorted(items, key=_cmp_to_key(win_compare_ex))
+        return sorted(items)
+
+    alarm_row = "!!! [NYAASI ALARM - TEST] Critical Alert"
+    sel_1 = nyaasi._format_auto_selected_name("[Erai-raws] Ao no Hako Season 2 - 09", nyaasi._format_seq_number(1, 37, True))
+    sel_2 = nyaasi._format_auto_selected_name("[SubsPlease] Dark Summoner - 10", nyaasi._format_seq_number(2, 37, True))
+    sel_37 = nyaasi._format_auto_selected_name("Overgeared S01E11", nyaasi._format_seq_number(37, 37, True))
+    unm_1 = "[Erai-raws] Ao Ashi Season 2 - 10"
+    unm_2 = "001 Numeric Title"
+    unm_3 = "Uncles Obsession with Cute Things S01E10"
+    mixed_sample = [unm_3, sel_37, unm_1, sel_2, unm_2, alarm_row, sel_1]
+    sorted_qbt = _qbt_name_sort(mixed_sample)
+    v39_tests["TOP01_win32_collation_pin_above_all_unmatched"] = {
+        "passed": (
+            bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False)) is True
+            and sorted_qbt[0] == alarm_row
+            and sorted_qbt[1] == sel_1
+            and sorted_qbt[2] == sel_2
+            and sorted_qbt[3] == sel_37
+            and set(sorted_qbt[4:]) == {unm_1, unm_2, unm_3}
+        ),
+        "win32_compare_string_ex_active": win_compare_ex is not None,
+        "sorted_order": sorted_qbt,
+    }
+
+    top_live_ok = True
+    top_live_info = {}
+    if nova2_path and os.path.isfile(nova2_path) and "I14_dec5_6_no_al" in by_key:
+        raw_no_al = [n for n in by_key["I14_dec5_6_no_al"]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
+        qbt_sorted_live = _qbt_name_sort(raw_no_al)
+        n_sel = sum(1 for n in qbt_sorted_live if is_auto_selected_row(n, badge, True))
+        top_slice = qbt_sorted_live[:n_sel]
+        bottom_slice = qbt_sorted_live[n_sel:]
+        all_top_selected = (n_sel > 0 and all(is_auto_selected_row(n, badge, True) for n in top_slice))
+        none_bottom_selected = all(not is_auto_selected_row(n, badge, True) for n in bottom_slice)
+        top_idxs = [extract_seq_index(n) for n in top_slice]
+        top_live_ok = bool(all_top_selected and none_bottom_selected and top_idxs == list(range(1, n_sel + 1)))
+        top_live_info = {
+            "total": len(qbt_sorted_live),
+            "pinned_top_count": n_sel,
+            "all_top_selected": all_top_selected,
+            "none_bottom_selected": none_bottom_selected,
+            "monotonic_1_to_N": top_idxs == list(range(1, n_sel + 1)),
+            "top_3": top_slice[:3],
+            "boundary_last_selected": top_slice[-1] if top_slice else "",
+            "boundary_first_unmatched": bottom_slice[0] if bottom_slice else "",
+        }
+    v39_tests["TOP02_live_nova2_pin_top_and_natural_order"] = {"passed": top_live_ok, "details": top_live_info}
+
+    all_v39_ok = all(v["passed"] for v in v39_tests.values())
+    report["v39_pin_top_tests"] = {"passed": all_v39_ok, "cases": v39_tests}
+
+    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok and all_num_ok and all_as_ok and all_v38_ok and all_v39_ok)
 
     with open(out_report, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)

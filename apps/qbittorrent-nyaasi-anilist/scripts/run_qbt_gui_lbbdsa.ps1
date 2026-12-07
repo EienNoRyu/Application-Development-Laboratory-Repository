@@ -40,7 +40,7 @@ function Capture-Screen([string]$Path) {
     Write-Host "[GUI] Saved screenshot: $Path ($($bounds.Width)x$($bounds.Height))"
 }
 
-function Run-QbtSearch([IntPtr]$Hwnd, [string]$Query, [int]$WaitSec, [string]$OutPng) {
+function Run-QbtSearch([IntPtr]$Hwnd, [string]$Query, [int]$WaitSec, [string]$OutPng, [switch]$SortByName) {
     [Win32Helper]::SetForegroundWindow($Hwnd) | Out-Null
     [Win32Helper]::LeftClick(280, 132)
     Start-Sleep -Milliseconds 350
@@ -57,6 +57,12 @@ function Run-QbtSearch([IntPtr]$Hwnd, [string]$Query, [int]$WaitSec, [string]$Ou
     [Win32Helper]::LeftClick(425, 206)
     Start-Sleep -Milliseconds 400
     [Win32Helper]::LeftClick(425, 228)
+    Start-Sleep -Milliseconds 600
+    if ($SortByName) {
+        # Click the 'Name' column header at (120, 238) to sort ascending (A -> Z) and visually prove top-pinning!
+        [Win32Helper]::LeftClick(120, 238)
+        Start-Sleep -Milliseconds 800
+    }
     Start-Sleep -Seconds 1
     Capture-Screen $OutPng
 }
@@ -115,7 +121,7 @@ try {
     # 2) User's exact Dec 5-6 UTC query WITH -al (~74-75 results, proving exact 1:1 parity on matching dates)
     Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 05-12-2026" 18 (Join-Path $OutDir "03_qbt_dec5_6_with_al.png")
     # 3) User's exact Tab 2 query (Dec 5-6 UTC WITHOUT -al -> 202 results; shows v3.5 unnumbered/unbadged vs v3.6 [★] [1]..[N])
-    Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026" 16 (Join-Path $OutDir "04_qbt_dec5_6_no_al.png")
+    Run-QbtSearch $hwnd "erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026" 16 (Join-Path $OutDir "04_qbt_dec5_6_no_al.png") -SortByName
     # 4) Deep 30-day binary-search bisect stress test with -al
     Run-QbtSearch $hwnd "subsplease 1080p -al -f 05-11-2026 -t 01-11-2026" 18 (Join-Path $OutDir "05_qbt_deep_30d_bisect_al.png")
     # 5) Live Fail-Fast UI Alarm visual proof inside real Windows qBittorrent v5.3.1

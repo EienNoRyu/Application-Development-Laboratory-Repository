@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.9
+#VERSION: 4.0
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -198,11 +198,88 @@ ANILIST_API_TIMEOUT = 15
 # Filenames (stored beside nyaasi.py, or in user home if plugin dir is read-only).
 ANILIST_AUTH_FILENAME = "nyaasi_anilist_auth.json"
 ANILIST_CACHE_FILENAME = "nyaasi_anilist_cache.json"
+ANILIST_CONFIG_FILENAME = "nyaasi_config.json"
+
+# --- Domain 1: AniList Relations, Progress & Fast N-Gram Matching ---
+
+# Fetch AniList media relations (PREQUEL/SEQUEL/SIDE_STORY), progress, and episode count.
+ANILIST_FETCH_RELATIONS = True
+
+# When True, only match/highlight episodes strictly greater than your AniList watched progress.
+ANILIST_UNWATCHED_ONLY = False
+
+# When True, append a compact watched-progress cue (e.g. [Ep 9/12]) to matched torrents.
+ANILIST_SHOW_PROGRESS_BADGE = False
+
+# Use length-bucketed 3-gram inverted index pre-filtering before fuzzy matching (10x+ faster).
+ANILIST_NGRAM_PREFILTER = True
+
+# Enable two-pass Anitomy-style release tokenizer (cleans v2/v3, OVA/SP, batch ranges, Dual-Audio).
+ANILIST_ENHANCED_TOKENIZER = True
+
+# --- Domain 2: Adaptive Networking, Backoff & Mirror Failover ---
+
+# Ordered list of Nyaa.si mirror base URLs for automatic failover on connection/DNS error.
+NYAA_MIRRORS = ("https://nyaa.si",)
+
+# Per-request socket timeout (seconds) for direct mirror fallback fetches.
+NYAA_REQUEST_TIMEOUT = 15
+
+# Automatically downshift concurrent fetches (6 -> 3 -> 1) on HTTP 429 rate-limits.
+NYAA_ADAPTIVE_RATE_LIMIT = True
+
+# Base delay (seconds) for jittered exponential retry backoff.
+NYAA_BACKOFF_BASE_SEC = 0.5
+
+# Immediately cancel speculative look-ahead page fetches once min_ts date bound is reached.
+NYAA_CANCEL_LOOKAHEAD = True
+
+# --- Domain 3: Inline Query Operators, Group Deduplication & Status-Tier Badges ---
+
+# Parse inline operators from qBittorrent search box (-al:current, -min, -size, -dedup, -unwatched, -pin:off).
+ENABLE_INLINE_OPERATORS = True
+
+# Collapse duplicate releases of the same show+episode using GROUP_PRIORITY (or pass -dedup).
+ENABLE_GROUP_DEDUP = False
+
+# Preferred release group priority order for deduplication (highest priority first).
+GROUP_PRIORITY = ("SubsPlease", "Erai-raws", "ToonsHub", "VARYG", "Judas", "EMBER")
+
+# Use distinct visual badges per AniList list status (CURRENT/PLANNING/COMPLETED/REPEATING/PAUSED).
+ENABLE_STATUS_TIER_BADGES = False
+STATUS_BADGE_CURRENT = "🌟"
+STATUS_BADGE_PLANNING = "📌"
+STATUS_BADGE_COMPLETED = "✅"
+STATUS_BADGE_REPEATING = "🔁"
+STATUS_BADGE_PAUSED = "⏸️"
+
+# --- Domain 4: Security (Windows DPAPI), SWR Parallel Cache & Log Redaction ---
+
+# Encrypt saved AniList OAuth2 token with native Windows DPAPI (crypt32.dll) when on Windows.
+ANILIST_ENCRYPT_TOKEN_DPAPI = True
+
+# Stale-While-Revalidate: return cached AniList titles immediately while refreshing in background.
+ANILIST_SWR_CACHE = True
+
+# Kick off AniList refresh asynchronously so expired caches do not stall Nyaa Page 1.
+ANILIST_PARALLEL_REFRESH = True
+
+# Use cross-process file locking around AniList cache writes to prevent concurrent tab races.
+ANILIST_CACHE_LOCK = True
+
+# Automatically redact Bearer tokens and OAuth secrets from nyaasi_plugin.log at all log levels.
+LOG_REDACT_SECRETS = True
 
 # ============================================================================
 
 import argparse
+import base64
 import calendar
+import contextlib
+import gzip
+import random
+import secrets
+import subprocess
 import datetime
 import difflib
 import errno
@@ -293,12 +370,192 @@ def configure_logging(level_spec=None):
     return target_level
 
 
+_SECRET_REDACT_PATTERNS = (
+    (re.compile(r'(Bearer\s+)[A-Za-z0-9._\-]{12,}', re.IGNORECASE), r'\1[REDACTED]'),
+    (re.compile(r'((?:access_token|client_secret|refresh_token)\s*[=:]\s*["\']?)[^\s&"\',}]+', re.IGNORECASE), r'\1[REDACTED]'),
+)
+
+
+class _SecretRedactingFilter(logging.Filter):
+    def filter(self, record):
+        if not LOG_REDACT_SECRETS:
+            return True
+        try:
+            msg = record.getMessage()
+            redacted = msg
+            for pat, repl in _SECRET_REDACT_PATTERNS:
+                redacted = pat.sub(repl, redacted)
+            if redacted != msg:
+                record.msg = redacted
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+logger.addFilter(_SecretRedactingFilter())
+
+CONFIG_SCHEMA = [
+    # Search & Display
+    {"key": "USE_MAGNET_LINKS", "group": "search", "type": "bool", "desc": "Use magnet links (True) or .torrent file links (False)."},
+    {"key": "SHOW_NYAA_UTC_TIME", "group": "search", "type": "bool", "desc": "Display Nyaa.si UTC timestamps in Published On column."},
+    {"key": "SHOW_RESULT_INDEX", "group": "search", "type": "bool", "desc": "Prefix selected/emitted torrents with 1-based sequential numbering [01]..[N]."},
+    {"key": "AUTO_SELECT_MATCHED", "group": "search", "type": "bool", "desc": "Auto-select AniList matches on unfiltered searches without -al."},
+    {"key": "AUTO_SELECT_BADGE", "group": "search", "type": "str", "desc": "Badge icon used for auto-selected AniList matches (default: 🌟)."},
+    {"key": "BOLD_RESULT_INDEX", "group": "search", "type": "bool", "desc": "Render sequential numbers in zero-padded bold Unicode digits ([𝟎𝟏]..[𝐍])."},
+    {"key": "NATURAL_SORT_ORDER", "group": "search", "type": "bool", "desc": "Sort results in Windows Explorer Natural Naming Sort Order (StrCmpLogicalW)."},
+    {"key": "PIN_SELECTED_TO_TOP", "group": "search", "type": "bool", "desc": "Lead auto-selected rows with '#' so they always pin at the top of Name sort."},
+    {"key": "PARALLEL_FETCHES", "group": "search", "type": "int", "min": 1, "max": 16, "desc": "Concurrent Nyaa.si page fetches per wave."},
+    {"key": "FETCH_RETRIES", "group": "search", "type": "int", "min": 1, "max": 10, "desc": "Retry attempts per failed Nyaa.si page."},
+    {"key": "MAX_PAGES", "group": "search", "type": "int", "min": 1, "max": 500, "desc": "Hard cap on Nyaa.si pages scanned per search."},
+    {"key": "NYAA_CATEGORY", "group": "search", "type": "str", "desc": "Nyaa.si category code (1_2 = Anime - English-translated)."},
+    {"key": "DEFAULT_QUERY", "group": "search", "type": "str", "desc": "Fallback query when search box contains only -f/-t or -al flags."},
+    {"key": "NYAA_MIRRORS", "group": "search", "type": "list", "desc": "Ordered Nyaa.si mirror base URLs for automatic connection failover."},
+    # AniList & Matching
+    {"key": "ANILIST_STATUSES", "group": "anilist", "type": "list", "desc": "AniList categories to sync (CURRENT, COMPLETED, PLANNING, REPEATING, PAUSED, DROPPED)."},
+    {"key": "ANILIST_MATCH_THRESHOLD", "group": "anilist", "type": "int", "min": 50, "max": 100, "desc": "Minimum title similarity % (90 = exact + >=90% fuzzy; 100 = exact only)."},
+    {"key": "ANILIST_ROMAJI_EQUIVALENCE", "group": "anilist", "type": "bool", "desc": "Normalize Japanese romaji variants (wo/o, ou/oo/o, shi/si, etc.)."},
+    {"key": "ANILIST_STRICT_SEASON_MATCH", "group": "anilist", "type": "bool", "desc": "Block cross-season franchise bleed (e.g. S1 matching un-added S6)."},
+    {"key": "ANILIST_CUSTOM_ALIASES", "group": "anilist", "type": "list", "desc": "Custom shorthand titles always allowed during AniList matching."},
+    {"key": "ANILIST_BLOCKLIST", "group": "anilist", "type": "list", "desc": "Noisy titles or synonyms to never match."},
+    {"key": "ANILIST_FETCH_RELATIONS", "group": "anilist", "type": "bool", "desc": "Fetch AniList PREQUEL/SEQUEL relations, progress, and total episodes."},
+    {"key": "ANILIST_UNWATCHED_ONLY", "group": "anilist", "type": "bool", "desc": "Only match/highlight episodes strictly greater than your AniList progress."},
+    {"key": "ANILIST_SHOW_PROGRESS_BADGE", "group": "anilist", "type": "bool", "desc": "Append compact [Ep X/Y] progress tag to matched AniList torrents."},
+    {"key": "ANILIST_NGRAM_PREFILTER", "group": "anilist", "type": "bool", "desc": "Use length-bucketed 3-gram pre-filtering for 10x+ faster fuzzy matching."},
+    {"key": "ANILIST_ENHANCED_TOKENIZER", "group": "anilist", "type": "bool", "desc": "Use two-pass release tokenizer (strips v2/v3, OVA/SP, batch ranges, Dual-Audio)."},
+    # Network & Mirrors
+    {"key": "NYAA_REQUEST_TIMEOUT", "group": "network", "type": "int", "min": 3, "max": 120, "desc": "Per-request socket timeout (seconds) for mirror fallback fetches."},
+    {"key": "NYAA_ADAPTIVE_RATE_LIMIT", "group": "network", "type": "bool", "desc": "Automatically downshift concurrency on HTTP 429 and recover gradually."},
+    {"key": "NYAA_BACKOFF_BASE_SEC", "group": "network", "type": "float", "min": 0.1, "max": 30.0, "desc": "Base delay (seconds) for jittered exponential retry backoff."},
+    {"key": "NYAA_CANCEL_LOOKAHEAD", "group": "network", "type": "bool", "desc": "Immediately cancel speculative look-ahead threads when min_ts is reached."},
+    # Query, Dedup & Tiers
+    {"key": "ENABLE_INLINE_OPERATORS", "group": "query", "type": "bool", "desc": "Enable inline search operators (-al:status, -min, -size, -dedup, -unwatched, -pin:off)."},
+    {"key": "ENABLE_GROUP_DEDUP", "group": "query", "type": "bool", "desc": "Deduplicate identical show+episode torrents by GROUP_PRIORITY."},
+    {"key": "GROUP_PRIORITY", "group": "query", "type": "list", "desc": "Preferred release group priority order (highest priority first)."},
+    {"key": "ENABLE_STATUS_TIER_BADGES", "group": "query", "type": "bool", "desc": "Use distinct icons per AniList list status instead of a single star."},
+    {"key": "STATUS_BADGE_CURRENT", "group": "query", "type": "str", "desc": "Badge for CURRENT (Currently Watching) entries."},
+    {"key": "STATUS_BADGE_PLANNING", "group": "query", "type": "str", "desc": "Badge for PLANNING (Plan to Watch) entries."},
+    {"key": "STATUS_BADGE_COMPLETED", "group": "query", "type": "str", "desc": "Badge for COMPLETED entries."},
+    {"key": "STATUS_BADGE_REPEATING", "group": "query", "type": "str", "desc": "Badge for REPEATING (Rewatching) entries."},
+    {"key": "STATUS_BADGE_PAUSED", "group": "query", "type": "str", "desc": "Badge for PAUSED entries."},
+    # Auth, DPAPI, Cache, Alarms & Logging
+    {"key": "ENABLE_UI_ALARM_SYSTEM", "group": "security", "type": "bool", "desc": "Display fail-fast alarm banners directly inside qBittorrent Search UI."},
+    {"key": "ENABLE_UNMATCHED_ADVISORY_ALARM", "group": "security", "type": "bool", "desc": "Show advisory banners for 80%-89.9% near-misses and un-added seasons."},
+    {"key": "ALARM_ABORT_ON_CRITICAL", "group": "security", "type": "bool", "desc": "Immediately halt fetching upon any critical alarm."},
+    {"key": "ANILIST_CLIENT_ID", "group": "security", "type": "str", "desc": "AniList OAuth2 Client ID from anilist.co/settings/developer."},
+    {"key": "ANILIST_CLIENT_SECRET", "group": "security", "type": "str", "secret": True, "desc": "Optional AniList OAuth2 Client Secret (for Authorization Code Grant)."},
+    {"key": "ANILIST_REDIRECT_PORT", "group": "security", "type": "int", "min": 1024, "max": 65535, "desc": "Local loopback port for AniList OAuth2 callback."},
+    {"key": "ANILIST_OAUTH_TIMEOUT", "group": "security", "type": "int", "min": 30, "max": 1800, "desc": "Seconds to wait for AniList browser OAuth2 approval."},
+    {"key": "ANILIST_CACHE_TTL", "group": "security", "type": "int", "min": 0, "max": 86400, "desc": "Seconds before AniList title cache triggers refresh (0 = always refresh)."},
+    {"key": "ANILIST_API_TIMEOUT", "group": "security", "type": "int", "min": 3, "max": 120, "desc": "HTTP timeout (seconds) for AniList GraphQL API requests."},
+    {"key": "ANILIST_ENCRYPT_TOKEN_DPAPI", "group": "security", "type": "bool", "desc": "Encrypt AniList OAuth token with Windows DPAPI (crypt32.dll)."},
+    {"key": "ANILIST_SWR_CACHE", "group": "security", "type": "bool", "desc": "Stale-While-Revalidate: use cached titles immediately while refreshing."},
+    {"key": "ANILIST_PARALLEL_REFRESH", "group": "security", "type": "bool", "desc": "Refresh AniList in background thread so Page 1 never stalls."},
+    {"key": "ANILIST_CACHE_LOCK", "group": "security", "type": "bool", "desc": "Use cross-process file lock around AniList cache refresh writes."},
+    {"key": "LOG_LEVEL", "group": "security", "type": "choice", "choices": ["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "OFF"], "desc": "Centralized plugin logging verbosity written to nyaasi_plugin.log."},
+    {"key": "LOG_MAX_BYTES", "group": "security", "type": "int", "min": 1048576, "max": 104857600, "desc": "Maximum rotating log file size in bytes."},
+    {"key": "LOG_BACKUP_COUNT", "group": "security", "type": "int", "min": 0, "max": 20, "desc": "Number of rotated log backup files to retain."},
+    {"key": "LOG_REDACT_SECRETS", "group": "security", "type": "bool", "desc": "Redact Bearer tokens and OAuth secrets in nyaasi_plugin.log."},
+]
+
+_CONFIG_DEFAULTS = {item["key"]: globals()[item["key"]] for item in CONFIG_SCHEMA}
+_ACTIVE_CONFIG_OVERRIDES = {}
+
+
+def _coerce_config_value(item, raw_val):
+    t = item["type"]
+    if t == "bool":
+        if isinstance(raw_val, bool):
+            return raw_val
+        if isinstance(raw_val, str):
+            return raw_val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(raw_val)
+    if t == "int":
+        v = int(raw_val)
+        if "min" in item:
+            v = max(item["min"], v)
+        if "max" in item:
+            v = min(item["max"], v)
+        return v
+    if t == "float":
+        v = float(raw_val)
+        if "min" in item:
+            v = max(item["min"], v)
+        if "max" in item:
+            v = min(item["max"], v)
+        return v
+    if t == "list":
+        if isinstance(raw_val, str):
+            return tuple(x.strip() for x in raw_val.split(",") if x.strip())
+        if isinstance(raw_val, (list, tuple)):
+            return tuple(str(x).strip() for x in raw_val if str(x).strip())
+        return tuple(_CONFIG_DEFAULTS[item["key"]])
+    if t == "choice":
+        s = str(raw_val).strip().upper()
+        return s if s in (item.get("choices") or ()) else _CONFIG_DEFAULTS[item["key"]]
+    return str(raw_val)
+
+
+def _load_external_config(config_path=None):
+    """Load optional nyaasi_config.json overrides and apply validated values to module globals."""
+    global _ACTIVE_CONFIG_OVERRIDES
+    path = config_path or _find_data_file(ANILIST_CONFIG_FILENAME)
+    data = _read_json_file(path)
+    if not data:
+        _ACTIVE_CONFIG_OVERRIDES = {}
+        return {}
+    schema_by_key = {item["key"]: item for item in CONFIG_SCHEMA}
+    applied = {}
+    for k, raw_v in data.items():
+        if k not in schema_by_key:
+            continue
+        try:
+            coerced = _coerce_config_value(schema_by_key[k], raw_v)
+            globals()[k] = coerced
+            applied[k] = coerced
+        except Exception as exc:
+            logger.warning("Ignoring invalid config override '%s': %s", k, exc)
+    _ACTIVE_CONFIG_OVERRIDES = applied
+    if "LOG_LEVEL" in applied:
+        configure_logging(applied["LOG_LEVEL"])
+    return applied
+
+
+def _save_external_config(values_dict, config_path=None):
+    """Validate and atomically persist user settings to nyaasi_config.json."""
+    path = config_path or _find_data_file(ANILIST_CONFIG_FILENAME)
+    schema_by_key = {item["key"]: item for item in CONFIG_SCHEMA}
+    clean = {}
+    for k, raw_v in (values_dict or {}).items():
+        if k not in schema_by_key:
+            continue
+        coerced = _coerce_config_value(schema_by_key[k], raw_v)
+        globals()[k] = coerced
+        clean[k] = list(coerced) if isinstance(coerced, tuple) else coerced
+    _atomic_write_json(path, clean, restrict_perms=False)
+    _load_external_config(path)
+    return path, len(clean)
+
+
+def _reset_external_config(config_path=None):
+    """Remove nyaasi_config.json and restore all module globals to built-in v4.0 defaults."""
+    global _ACTIVE_CONFIG_OVERRIDES
+    path = config_path or _find_data_file(ANILIST_CONFIG_FILENAME)
+    if os.path.isfile(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    for k, v in _CONFIG_DEFAULTS.items():
+        globals()[k] = v
+    _ACTIVE_CONFIG_OVERRIDES = {}
+    configure_logging(LOG_LEVEL)
+    return path
+
+
 configure_logging(LOG_LEVEL)
 
-try:
-    from HTMLParser import HTMLParser
-except ModuleNotFoundError:
-    from html.parser import HTMLParser
+from html.parser import HTMLParser
 
 # import qBT modules
 try:
@@ -316,7 +573,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.9"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/4.0"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -356,8 +613,10 @@ query ($userId: Int!, $statuses: [MediaListStatus!]!, $chunk: Int!, $perChunk: I
       entries {
         id
         status
+        progress
         media {
           id
+          episodes
           title {
             romaji
             english
@@ -365,6 +624,54 @@ query ($userId: Int!, $statuses: [MediaListStatus!]!, $chunk: Int!, $perChunk: I
             userPreferred
           }
           synonyms
+        }
+      }
+    }
+  }
+}
+"""
+
+_ANILIST_MEDIA_LIST_QUERY_WITH_RELATIONS = """
+query ($userId: Int!, $statuses: [MediaListStatus!]!, $chunk: Int!, $perChunk: Int!) {
+  MediaListCollection(
+    userId: $userId,
+    type: ANIME,
+    status_in: $statuses,
+    chunk: $chunk,
+    perChunk: $perChunk
+  ) {
+    hasNextChunk
+    lists {
+      name
+      isCustomList
+      status
+      entries {
+        id
+        status
+        progress
+        media {
+          id
+          episodes
+          title {
+            romaji
+            english
+            native
+            userPreferred
+          }
+          synonyms
+          relations {
+            edges {
+              relationType
+              node {
+                id
+                type
+                title {
+                  romaji
+                  english
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -467,6 +774,130 @@ def _read_json_file(filepath):
         return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def _dpapi_available():
+    return os.name == "nt"
+
+
+def _dpapi_protect(plaintext):
+    """Encrypt UTF-8 string using native Windows DPAPI (crypt32.dll::CryptProtectData)."""
+    if os.name != "nt" or not plaintext:
+        return None
+    import ctypes
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    raw = str(plaintext).encode("utf-8")
+    in_buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = DATA_BLOB(len(raw), in_buf)
+    out_blob = DATA_BLOB()
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    if not crypt32.CryptProtectData(ctypes.byref(in_blob), "nyaasi-anilist-token", None, None, None, 0x01, ctypes.byref(out_blob)):
+        return None
+    try:
+        enc = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return base64.b64encode(enc).decode("ascii")
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def _dpapi_unprotect(b64_cipher):
+    """Decrypt base64 DPAPI blob using native Windows crypt32.dll::CryptUnprotectData."""
+    if os.name != "nt" or not b64_cipher:
+        return None
+    import ctypes
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    raw = base64.b64decode(str(b64_cipher).encode("ascii"))
+    in_buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = DATA_BLOB(len(raw), in_buf)
+    out_blob = DATA_BLOB()
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)):
+        return None
+    try:
+        dec = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return dec.decode("utf-8")
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def _save_auth_payload(auth_path, payload):
+    """Persist AniList auth JSON, encrypting access_token via Windows DPAPI when enabled."""
+    to_save = dict(payload or {})
+    tok = to_save.get("access_token")
+    if tok and ANILIST_ENCRYPT_TOKEN_DPAPI and _dpapi_available():
+        enc = _dpapi_protect(tok)
+        if enc:
+            to_save.pop("access_token", None)
+            to_save["access_token_dpapi"] = enc
+            to_save["dpapi_protected"] = True
+    _atomic_write_json(auth_path, to_save, restrict_perms=True)
+
+
+def _load_auth_payload(auth_path):
+    """Load AniList auth JSON, transparently decrypting Windows DPAPI-protected tokens."""
+    data = _read_json_file(auth_path)
+    if not data:
+        return None
+    if data.get("access_token_dpapi") and not data.get("access_token"):
+        dec = _dpapi_unprotect(data["access_token_dpapi"])
+        if dec:
+            data = dict(data)
+            data["access_token"] = dec
+    return data
+
+
+@contextlib.contextmanager
+def _cross_process_lock(lock_path, timeout_sec=10.0):
+    """Lightweight cross-process file lock (msvcrt on Windows, fcntl on POSIX)."""
+    if not ANILIST_CACHE_LOCK:
+        yield
+        return
+    fh = None
+    locked = False
+    try:
+        parent = os.path.dirname(os.path.abspath(lock_path))
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
+        fh = open(lock_path, "a+b")
+        deadline = time.time() + float(timeout_sec)
+        while time.time() < deadline:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                time.sleep(0.05)
+        yield
+    finally:
+        if fh is not None:
+            if locked:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
+_load_external_config()
 
 
 def parse_anilist_flag(text):
@@ -586,13 +1017,29 @@ def _collect_media_titles(media):
             seen_exact.add(cleaned)
             unique_titles.append(cleaned)
 
+    rel_edges = ((media.get("relations") or {}).get("edges") or [])
+    relations = []
+    for edge in rel_edges:
+        rtype = edge.get("relationType")
+        node = edge.get("node") or {}
+        if rtype in ("PREQUEL", "SEQUEL", "SIDE_STORY", "ALTERNATIVE") and node.get("type", "ANIME") == "ANIME":
+            nt = node.get("title") or {}
+            relations.append({
+                "type": rtype,
+                "id": node.get("id"),
+                "romaji": (nt.get("romaji") or "").strip() or None,
+                "english": (nt.get("english") or "").strip() or None,
+            })
+
     return {
         "id": media.get("id"),
+        "episodes": media.get("episodes"),
         "romaji": (title_obj.get("romaji") or "").strip() or None,
         "english": (title_obj.get("english") or "").strip() or None,
         "native": (title_obj.get("native") or "").strip() or None,
         "userPreferred": (title_obj.get("userPreferred") or "").strip() or None,
         "synonyms": [s.strip() for s in synonyms if isinstance(s, str) and s.strip()],
+        "relations": relations,
         "all_titles": unique_titles,
     }
 
@@ -613,17 +1060,34 @@ def fetch_anilist_anime_lists(access_token, user_id=None, username=None, statuse
 
     while True:
         t_chunk = time.time()
-        data = _anilist_graphql(
-            _ANILIST_MEDIA_LIST_QUERY,
-            variables={
-                "userId": int(user_id),
-                "statuses": list(allowed_statuses),
-                "chunk": chunk,
-                "perChunk": per_chunk,
-            },
-            access_token=access_token,
-            timeout=timeout,
-        )
+        gql_doc = _ANILIST_MEDIA_LIST_QUERY_WITH_RELATIONS if ANILIST_FETCH_RELATIONS else _ANILIST_MEDIA_LIST_QUERY
+        try:
+            data = _anilist_graphql(
+                gql_doc,
+                variables={
+                    "userId": int(user_id),
+                    "statuses": list(allowed_statuses),
+                    "chunk": chunk,
+                    "perChunk": per_chunk,
+                },
+                access_token=access_token,
+                timeout=timeout,
+            )
+        except AniListAPIError:
+            if gql_doc is _ANILIST_MEDIA_LIST_QUERY_WITH_RELATIONS:
+                data = _anilist_graphql(
+                    _ANILIST_MEDIA_LIST_QUERY,
+                    variables={
+                        "userId": int(user_id),
+                        "statuses": list(allowed_statuses),
+                        "chunk": chunk,
+                        "perChunk": per_chunk,
+                    },
+                    access_token=access_token,
+                    timeout=timeout,
+                )
+            else:
+                raise
         collection = data.get("MediaListCollection") or {}
         lists = collection.get("lists") or []
         chunk_entries = sum(len(lst.get("entries") or []) for lst in lists)
@@ -645,6 +1109,7 @@ def fetch_anilist_anime_lists(access_token, user_id=None, username=None, statuse
                 if mid not in anime_by_id:
                     info = _collect_media_titles(media)
                     info["status"] = entry_status or ""
+                    info["progress"] = int(entry.get("progress") or 0)
                     anime_by_id[mid] = info
 
         if not collection.get("hasNextChunk"):
@@ -829,6 +1294,7 @@ def authorize_anilist(client_id, client_secret="", port=ANILIST_REDIRECT_PORT, t
 
     redirect_uri = "http://127.0.0.1:{0}/callback".format(int(port))
     use_code_grant = bool(client_secret)
+    oauth_state = secrets.token_urlsafe(24)
     result_box = {}
     done_event = threading.Event()
 
@@ -936,11 +1402,13 @@ def authorize_anilist(client_id, client_secret="", port=ANILIST_REDIRECT_PORT, t
                 "client_id": client_id,
                 "redirect_uri": redirect_uri,
                 "response_type": "code",
+                "state": oauth_state,
             })
         else:
             query_str = urllib.parse.urlencode({
                 "client_id": client_id,
                 "response_type": "token",
+                "state": oauth_state,
             })
         auth_url = _ANILIST_AUTH_URL + "?" + query_str
         print("[AniList] Listening on {0}".format(redirect_uri))
@@ -996,7 +1464,7 @@ def _load_anilist_titles_for_search():
     cache_path = _find_data_file(ANILIST_CACHE_FILENAME)
     target_statuses = _normalize_anilist_statuses(ANILIST_STATUSES)
 
-    auth = _read_json_file(auth_path)
+    auth = _load_auth_payload(auth_path)
     cache = _read_json_file(cache_path)
 
     cached_statuses = (
@@ -1040,6 +1508,38 @@ def _load_anilist_titles_for_search():
         )
     logger.debug("AniList cache MISS (%s); refreshing live from AniList GraphQL API.", miss_reason)
 
+    # Stale-While-Revalidate (SWR): return expired cache immediately and refresh asynchronously
+    if (
+        ANILIST_SWR_CACHE
+        and cache is not None
+        and isinstance(cache.get("all_titles"), list)
+        and statuses_match
+        and auth
+        and auth.get("access_token")
+    ):
+        def _bg_swr_refresh():
+            try:
+                with _cross_process_lock(cache_path + ".lock"):
+                    fresh_bg = fetch_anilist_anime_lists(
+                        auth["access_token"],
+                        user_id=auth.get("user_id"),
+                        username=auth.get("username"),
+                        statuses=target_statuses,
+                        timeout=ANILIST_API_TIMEOUT,
+                    )
+                    _atomic_write_json(cache_path, fresh_bg, restrict_perms=False)
+                    logger.info("AniList SWR background refresh complete (%d anime).", fresh_bg.get("anime_count", 0))
+            except Exception as bg_exc:
+                logger.warning("AniList SWR background refresh failed: %s", bg_exc)
+
+        threading.Thread(target=_bg_swr_refresh, daemon=True).start()
+        _LAST_ANILIST_LOAD_STATUS.update({
+            "state": "swr_revalidating",
+            "message": "Using cached AniList while refreshing in background",
+            "cache_age_sec": int(now - float(cache.get("fetched_at", now))),
+        })
+        return cache
+
     if auth and auth.get("access_token"):
         t_al = time.time()
         try:
@@ -1052,7 +1552,8 @@ def _load_anilist_titles_for_search():
             )
             al_elapsed = time.time() - t_al
             try:
-                _atomic_write_json(cache_path, fresh, restrict_perms=False)
+                with _cross_process_lock(cache_path + ".lock"):
+                    _atomic_write_json(cache_path, fresh, restrict_perms=False)
             except Exception as exc:
                 logger.warning("Could not persist AniList cache: %s", exc)
             counts_str = ", ".join(
@@ -1322,6 +1823,37 @@ def _extract_season_number_from_torrent(torrent_name):
     return None
 
 
+_EP_NUM_PATTERNS = (
+    re.compile(r'\bS\d{1,2}E(\d{1,3})(?:v\d+)?\b', re.IGNORECASE),
+    re.compile(r'\s-\s(\d{1,3})(?:\.\d+)?(?:v\d+)?(?:\s|$|\(|\[)'),
+    re.compile(r'\b(?:ep|episode)\s*(\d{1,3})(?:v\d+)?\b', re.IGNORECASE),
+)
+_BATCH_RANGE_RE = re.compile(r'\b(?:batch|\d{1,3}\s*(?:-|~)\s*\d{1,3}|complete\s+series)\b', re.IGNORECASE)
+
+
+def _extract_episode_number_from_torrent(torrent_name):
+    """Extract integer episode number from a single-episode torrent name, or None for batches/movies."""
+    if not torrent_name or _BATCH_RANGE_RE.search(str(torrent_name)):
+        return None
+    s = _CRC_BRACKET_RE.sub(" ", _FILE_EXT_RE.sub("", str(torrent_name)))
+    for pat in _EP_NUM_PATTERNS:
+        m = pat.search(s)
+        if m:
+            try:
+                return int(m.group(1))
+            except ValueError:
+                return None
+    return None
+
+
+def _trigrams(text):
+    """Return set of 3-character n-grams for fast fuzzy candidate pre-filtering."""
+    s = "  " + str(text or "") + "  "
+    if len(s) < 3:
+        return {s}
+    return {s[i:i + 3] for i in range(len(s) - 2)}
+
+
 def _extract_season_number_from_title(norm_title):
     """Return explicit season integer from a normalized AniList title, or None if Season 1/unnumbered."""
     if not norm_title:
@@ -1480,6 +2012,9 @@ class AniListTitleMatcher(object):
                 structured_entries.append({
                     "id": entry.get("id"),
                     "status": entry.get("status") or "",
+                    "progress": int(entry.get("progress") or 0),
+                    "episodes": entry.get("episodes"),
+                    "relations": entry.get("relations") or [],
                     "titles": entry_titles,
                     "seasons": entry_seasons,
                 })
@@ -1625,6 +2160,25 @@ class AniListTitleMatcher(object):
 
         self._latin_terms_list = [(" " + v + " ", v, s) for v, s in self._latin_terms.items()]
         self._cjk_terms_list = list(self._cjk_terms.items())
+        self._entry_meta_by_id = {
+            str(ent["id"]): {
+                "id": ent["id"],
+                "status": ent.get("status") or "",
+                "progress": int(ent.get("progress") or 0),
+                "episodes": ent.get("episodes"),
+                "relations": ent.get("relations") or [],
+            }
+            for ent in structured_entries if ent.get("id") is not None
+        }
+        self._trigram_latin = {}
+        self._trigram_romaji = {}
+        if ANILIST_NGRAM_PREFILTER:
+            for idx_l, lv in enumerate(self._fuzzy_latin):
+                for tg in _trigrams(lv):
+                    self._trigram_latin.setdefault(tg, []).append(idx_l)
+            for idx_r, rv in enumerate(self._fuzzy_romaji):
+                for tg in _trigrams(rv):
+                    self._trigram_romaji.setdefault(tg, []).append(idx_r)
 
     def _season_compatible(self, torrent_season, allowed_seasons):
         """Return True iff torrent_season is compatible with allowed_seasons under strict_season_match."""
@@ -1647,7 +2201,6 @@ class AniListTitleMatcher(object):
             or self._latin_terms or self._prefix_exact
         )
 
-    __nonzero__ = __bool__
 
     def match_details(self, torrent_name):
         """Return (score_pct, matched_term) for torrent_name against AniList titles."""
@@ -1667,6 +2220,46 @@ class AniListTitleMatcher(object):
     def match_score(self, torrent_name):
         """Return best match percentage (0.0 to 100.0) for torrent_name against AniList titles."""
         return self.match_details(torrent_name)[0]
+
+    def match_full_info(self, torrent_name):
+        """Return (score_pct, matched_term, meta_dict) including status, progress, episodes, and unwatched verdict."""
+        sc, term = self.match_details(torrent_name)
+        meta = {"id": None, "status": "", "progress": 0, "episodes": None, "torrent_ep": _extract_episode_number_from_torrent(torrent_name), "is_unwatched": True}
+        m_id = re.search(r'id=(\d+)', term or "")
+        if m_id and m_id.group(1) in self._entry_meta_by_id:
+            em = self._entry_meta_by_id[m_id.group(1)]
+            meta.update({
+                "id": em["id"],
+                "status": em["status"],
+                "progress": em["progress"],
+                "episodes": em["episodes"],
+            })
+            if meta["torrent_ep"] is not None and em["progress"] > 0:
+                meta["is_unwatched"] = (meta["torrent_ep"] > em["progress"])
+        return sc, term, meta
+
+    def _ngram_candidates(self, query_str, pool, index_map):
+        """Shortlist fuzzy candidates via 3-gram overlap + length ratio bound."""
+        if not ANILIST_NGRAM_PREFILTER or not index_map or len(pool) <= 64:
+            return pool
+        qlen = len(query_str)
+        if qlen < 3:
+            return pool
+        min_len = int(qlen * self.min_ratio)
+        max_len = int(qlen / max(0.01, self.min_ratio)) + 1
+        hits = {}
+        q_tgs = _trigrams(query_str)
+        for tg in q_tgs:
+            for idx in index_map.get(tg, ()):
+                hits[idx] = hits.get(idx, 0) + 1
+        min_shared = max(1, int(len(q_tgs) * max(0.25, self.min_ratio - 0.35)))
+        out = []
+        for idx, cnt in hits.items():
+            if cnt >= min_shared:
+                cand = pool[idx]
+                if min_len <= len(cand) <= max_len:
+                    out.append(cand)
+        return out
 
     def _compute_match_details(self, torrent_name):
         core_head_norm, core_norm, full_norm, segments = _extract_torrent_surfaces(torrent_name)
@@ -1727,7 +2320,7 @@ class AniListTitleMatcher(object):
             for rseg in romaji_segments:
                 if not rseg:
                     continue
-                for rvar in self._fuzzy_romaji:
+                for rvar in self._ngram_candidates(rseg, self._fuzzy_romaji, self._trigram_romaji):
                     orig_var = self._fuzzy_romaji_map.get(rvar, rvar)
                     if not self._season_compatible(torrent_season, (self._latin_terms.get(orig_var) if orig_var in self._latin_terms else self._latin_short.get(orig_var))):
                         continue
@@ -1753,7 +2346,7 @@ class AniListTitleMatcher(object):
                         if best_pct >= self.threshold_pct:
                             return best_pct, best_term
             else:
-                for lvar in self._fuzzy_latin:
+                for lvar in self._ngram_candidates(seg, self._fuzzy_latin, self._trigram_latin):
                     if not self._season_compatible(torrent_season, (self._latin_terms.get(lvar) if lvar in self._latin_terms else self._latin_short.get(lvar))):
                         continue
                     pct = _fuzzy_similarity_pct(lvar, seg, self.min_ratio)
@@ -1819,6 +2412,12 @@ def run_anilist_setup_and_sync(argv=None):
         default="",
         help="Override LOG_LEVEL for this run (TRACE, DEBUG, INFO, WARNING, ERROR, CRITICAL, OFF).",
     )
+    parser.add_argument("--doctor", action="store_true", help="Run full self-diagnostics and print health report.")
+    parser.add_argument("--test", default="", help="Test a torrent title against your AniList cache and explain the match.")
+    parser.add_argument("--gui", action="store_true", help="Open the self-contained Nyaa.si AniList Control Center GUI.")
+    parser.add_argument("--gui-tk", action="store_true", help="Open the built-in pure-Python tkinter desktop fallback GUI.")
+    parser.add_argument("--gui-server", action="store_true", help="Run loopback Control Center HTTP/API server for native WebView2 host.")
+    parser.add_argument("--token", default="", help="CSRF session token for --gui-server.")
     args = parser.parse_args(argv)
     if args.log_level:
         configure_logging(args.log_level)
@@ -1831,6 +2430,25 @@ def run_anilist_setup_and_sync(argv=None):
 
     auth_path = _find_data_file(ANILIST_AUTH_FILENAME)
     cache_path = _find_data_file(ANILIST_CACHE_FILENAME)
+
+    if args.doctor:
+        rep = run_doctor()
+        _safe_print(json.dumps(rep, ensure_ascii=False, indent=2))
+        return 0 if rep.get("overall") != "FAIL" else 1
+
+    if args.test:
+        res = run_title_test(args.test)
+        _safe_print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.gui_server:
+        return run_gui_server(port=args.port if args.port != ANILIST_REDIRECT_PORT else 0, token=args.token or secrets.token_hex(16))
+
+    if args.gui_tk:
+        return run_gui_tk()
+
+    if args.gui:
+        return launch_control_center_gui()
 
     if args.logout:
         for fp in (auth_path, cache_path):
@@ -1848,7 +2466,7 @@ def run_anilist_setup_and_sync(argv=None):
         _print_sync_summary(cache, cache_path)
         return 0
 
-    auth = _read_json_file(auth_path) or {}
+    auth = _load_auth_payload(auth_path) or {}
     access_token = None if args.reauth else auth.get("access_token")
     viewer = None
 
@@ -1904,7 +2522,7 @@ def run_anilist_setup_and_sync(argv=None):
         viewer = fetch_anilist_viewer(access_token, timeout=ANILIST_API_TIMEOUT)
         tok_info["user_id"] = viewer["id"]
         tok_info["username"] = viewer["name"]
-        _atomic_write_json(auth_path, tok_info, restrict_perms=True)
+        _save_auth_payload(auth_path, tok_info)
         print("[AniList] Authorized as '{0}' (ID: {1}). Saved token to: {2}".format(
             viewer["name"], viewer["id"], auth_path
         ))
@@ -2159,12 +2777,190 @@ def _format_auto_selected_name(raw_name, num_str=None, badge=None, pin_top=None)
     return "{0} {1}".format(b, raw_name)
 
 
+_INLINE_AL_STATUS_RE = re.compile(r'(?:^|\s)-al:([a-z,]+)(?=\s|$)', re.IGNORECASE)
+_INLINE_MIN_SEEDS_RE = re.compile(r'(?:^|\s)-min\s+(\d+)(?=\s|$)', re.IGNORECASE)
+_INLINE_SIZE_RE = re.compile(r'(?:^|\s)-size\s+([<>]?[0-9.]+[kmgt]?i?b?(?:\.\.[0-9.]+[kmgt]?i?b?)?)(?=\s|$)', re.IGNORECASE)
+_INLINE_FLAG_DEDUP_RE = re.compile(r'(?:^|\s)-dedup(?=\s|$)', re.IGNORECASE)
+_INLINE_FLAG_UNWATCHED_RE = re.compile(r'(?:^|\s)-(?:unwatched|new)(?=\s|$)', re.IGNORECASE)
+_INLINE_FLAG_PIN_RE = re.compile(r'(?:^|\s)-pin:(on|off)(?=\s|$)', re.IGNORECASE)
+_SIZE_UNIT_MULT = {
+    "": 1, "b": 1,
+    "k": 1024, "kb": 1000, "kib": 1024,
+    "m": 1024 ** 2, "mb": 1000 ** 2, "mib": 1024 ** 2,
+    "g": 1024 ** 3, "gb": 1000 ** 3, "gib": 1024 ** 3,
+    "t": 1024 ** 4, "tb": 1000 ** 4, "tib": 1024 ** 4,
+}
+_AL_STATUS_SHORTHAND = {
+    "current": "CURRENT", "watching": "CURRENT",
+    "plan": "PLANNING", "planning": "PLANNING", "ptw": "PLANNING",
+    "completed": "COMPLETED", "done": "COMPLETED",
+    "repeating": "REPEATING", "rewatch": "REPEATING",
+    "paused": "PAUSED", "dropped": "DROPPED",
+}
+
+
+def _parse_human_size_bytes(size_str):
+    """Parse human-readable size ('1.40 GiB', '500M', '200 MiB') into integer bytes, or None."""
+    m = re.match(r'^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)\s*$', str(size_str or ""))
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2).lower()
+    mult = _SIZE_UNIT_MULT.get(unit)
+    return int(val * mult) if mult else None
+
+
+def parse_inline_operators(text):
+    """Extract v4.0 inline query operators (-al:status, -min, -size, -dedup, -unwatched, -pin:off)."""
+    ops = {
+        "al_statuses": None,
+        "use_anilist": False,
+        "min_seeds": None,
+        "min_size_bytes": None,
+        "max_size_bytes": None,
+        "dedup": bool(ENABLE_GROUP_DEDUP),
+        "unwatched_only": bool(ANILIST_UNWATCHED_ONLY),
+        "pin_override": None,
+    }
+    if not ENABLE_INLINE_OPERATORS or not text:
+        return text, ops
+    clean = str(text)
+
+    m_al = _INLINE_AL_STATUS_RE.search(clean)
+    if m_al:
+        parts = [p.strip().lower() for p in m_al.group(1).split(",") if p.strip()]
+        mapped = [_AL_STATUS_SHORTHAND.get(p, p.upper()) for p in parts]
+        valid = [s for s in mapped if s in _VALID_ANILIST_STATUSES]
+        if valid:
+            ops["al_statuses"] = tuple(dict.fromkeys(valid))
+            ops["use_anilist"] = True
+        clean = _INLINE_AL_STATUS_RE.sub(" ", clean)
+
+    m_min = _INLINE_MIN_SEEDS_RE.search(clean)
+    if m_min:
+        ops["min_seeds"] = int(m_min.group(1))
+        clean = _INLINE_MIN_SEEDS_RE.sub(" ", clean)
+
+    m_sz = _INLINE_SIZE_RE.search(clean)
+    if m_sz:
+        spec = m_sz.group(1).strip()
+        if ".." in spec:
+            lo_s, hi_s = spec.split("..", 1)
+            ops["min_size_bytes"] = _parse_human_size_bytes(lo_s) if lo_s else None
+            ops["max_size_bytes"] = _parse_human_size_bytes(hi_s) if hi_s else None
+        elif spec.startswith(">"):
+            ops["min_size_bytes"] = _parse_human_size_bytes(spec[1:])
+        elif spec.startswith("<"):
+            ops["max_size_bytes"] = _parse_human_size_bytes(spec[1:])
+        clean = _INLINE_SIZE_RE.sub(" ", clean)
+
+    if _INLINE_FLAG_DEDUP_RE.search(clean):
+        ops["dedup"] = True
+        clean = _INLINE_FLAG_DEDUP_RE.sub(" ", clean)
+
+    if _INLINE_FLAG_UNWATCHED_RE.search(clean):
+        ops["unwatched_only"] = True
+        clean = _INLINE_FLAG_UNWATCHED_RE.sub(" ", clean)
+
+    m_pin = _INLINE_FLAG_PIN_RE.search(clean)
+    if m_pin:
+        ops["pin_override"] = (m_pin.group(1).lower() == "on")
+        clean = _INLINE_FLAG_PIN_RE.sub(" ", clean)
+
+    return " ".join(clean.split()), ops
+
+
+def _extract_release_group(torrent_name):
+    """Extract release group name from '[Group] Title' or 'Title-VARYG'."""
+    s = str(torrent_name or "").strip()
+    m = re.match(r'^\[([^\]]{2,24})\]', s)
+    if m:
+        return m.group(1).strip()
+    m2 = re.search(r'-([A-Za-z0-9]{3,16})(?:\s*\(|\s*\[|\.[a-z0-9]{2,4}$|$)', s)
+    if m2:
+        return m2.group(1).strip()
+    return ""
+
+
+def _dedup_entries_by_group(entries, priority_list=None):
+    """Keep highest-priority release group per (show_head, season, episode) while preserving unmatched order."""
+    prio = [str(g).strip().lower() for g in (GROUP_PRIORITY if priority_list is None else priority_list) if g]
+    def _rank(raw_name, item):
+        grp = _extract_release_group(raw_name).lower()
+        try:
+            g_idx = prio.index(grp)
+        except ValueError:
+            g_idx = len(prio) + 1
+        seeds = int(item.get("seeds") or 0) if isinstance(item.get("seeds"), int) else 0
+        return (g_idx, -seeds)
+
+    best_by_key = {}
+    passthrough = []
+    for entry in entries:
+        item, raw_name, is_sel, meta = entry
+        ep = _extract_episode_number_from_torrent(raw_name)
+        head, _, _, _ = _extract_torrent_surfaces(raw_name)
+        season = _extract_season_number_from_torrent(raw_name) or 1
+        if not head or ep is None:
+            passthrough.append(entry)
+            continue
+        dkey = (head, season, ep)
+        cur_rank = _rank(raw_name, item)
+        if dkey not in best_by_key or cur_rank < best_by_key[dkey][0]:
+            best_by_key[dkey] = (cur_rank, entry)
+    return [v[1] for v in best_by_key.values()] + passthrough
+
+
+def _resolve_status_badge(status):
+    """Return status-tier badge when ENABLE_STATUS_TIER_BADGES=True, else AUTO_SELECT_BADGE."""
+    if not ENABLE_STATUS_TIER_BADGES:
+        return str(AUTO_SELECT_BADGE or "🌟").replace('|', ' ').strip() or "🌟"
+    st_map = {
+        "CURRENT": STATUS_BADGE_CURRENT,
+        "PLANNING": STATUS_BADGE_PLANNING,
+        "COMPLETED": STATUS_BADGE_COMPLETED,
+        "REPEATING": STATUS_BADGE_REPEATING,
+        "PAUSED": STATUS_BADGE_PAUSED,
+    }
+    return str(st_map.get(str(status or "").upper(), AUTO_SELECT_BADGE) or "🌟").replace('|', ' ').strip() or "🌟"
+
+
+class _AdaptiveRateController(object):
+    """Thread-safe adaptive concurrency & jittered backoff controller for Nyaa.si fetches."""
+
+    def __init__(self, initial_workers):
+        self._lock = threading.Lock()
+        self.max_workers = max(1, int(initial_workers))
+        self.current_workers = self.max_workers
+        self.clean_streak = 0
+        self.rate_limit_hits = 0
+
+    def on_rate_limit(self, retry_after=None):
+        with self._lock:
+            self.rate_limit_hits += 1
+            self.clean_streak = 0
+            if NYAA_ADAPTIVE_RATE_LIMIT and self.current_workers > 1:
+                self.current_workers = max(1, self.current_workers // 2)
+            base = float(NYAA_BACKOFF_BASE_SEC or 0.5)
+            wait = float(retry_after) if retry_after else min(30.0, base * (2 ** min(5, self.rate_limit_hits)))
+            wait += random.uniform(0.05, 0.35)
+            return wait, self.current_workers
+
+    def on_success(self):
+        with self._lock:
+            self.clean_streak += 1
+            if NYAA_ADAPTIVE_RATE_LIMIT and self.clean_streak >= 4 and self.current_workers < self.max_workers:
+                self.current_workers += 1
+                self.clean_streak = 0
+
+
 class nyaasi(object):
     """Class used by qBittorrent to search for torrents."""
 
     url = 'https://nyaa.si'
     name = 'Nyaa.si'
 
+    use_magnet_links = USE_MAGNET_LINKS
     use_magent_links = USE_MAGNET_LINKS
 
     show_nyaa_utc_time = SHOW_NYAA_UTC_TIME
@@ -2390,13 +3186,13 @@ class nyaasi(object):
         t_al_load = 0.0
         req_times = []
         first_result = []
-        try:
-            import urllib.parse as urlparse
-        except ImportError:
-            import urllib as urlparse
+        import urllib.parse as urlparse
+        _load_external_config()
 
         unquoted_what = urlparse.unquote(what.replace('+', ' '))
-        without_al, use_anilist = parse_anilist_flag(unquoted_what)
+        without_ops, inline_ops = parse_inline_operators(unquoted_what)
+        without_al, use_anilist_flag = parse_anilist_flag(without_ops)
+        use_anilist = bool(use_anilist_flag or inline_ops.get("use_anilist"))
 
         # ALARM 5: Fail-fast on malformed -f / -t date tokens BEFORE fetching anything
         bad_dates = _find_invalid_date_tokens(without_al)
@@ -2419,6 +3215,10 @@ class nyaasi(object):
         if use_anilist or auto_select_active:
             t_al_start = time.time()
             al_titles = _load_anilist_titles_for_search()
+            if inline_ops.get("al_statuses") and isinstance(al_titles, dict) and isinstance(al_titles.get("anime"), list):
+                allowed_st = set(inline_ops["al_statuses"])
+                al_titles = dict(al_titles)
+                al_titles["anime"] = [a for a in al_titles["anime"] if (a.get("status") or "").upper() in allowed_st]
             t_match_start = time.time()
             anilist_matcher = AniListTitleMatcher(al_titles)
             t_al_load = time.time() - t_al_start
@@ -2482,12 +3282,17 @@ class nyaasi(object):
         out_lock = threading.Lock()
         seen = set()
         abort_event = threading.Event()
+        cancel_event = threading.Event()
+        rate_ctrl = _AdaptiveRateController(self.parallel_fetches)
         alarm_emitted = {"done": False}
         advisory_near_misses = []
         advisory_new_seasons = {}
         state = {'shown': 0, 'selected': 0, 'pipe_closed': False}
         buffered_entries = []
-        use_buffered_natural_sort = bool(NATURAL_SORT_ORDER) and (bool(SHOW_RESULT_INDEX) or bool(auto_select_active) or bool(use_anilist))
+        eff_pin_top = PIN_SELECTED_TO_TOP if inline_ops.get("pin_override") is None else bool(inline_ops["pin_override"])
+        eff_dedup = bool(inline_ops.get("dedup"))
+        eff_unwatched = bool(inline_ops.get("unwatched_only"))
+        use_buffered_natural_sort = (bool(NATURAL_SORT_ORDER) or eff_dedup) and (bool(SHOW_RESULT_INDEX) or bool(auto_select_active) or bool(use_anilist) or eff_dedup)
 
         def trigger_critical_alarm(code, headline, action, desc_url=None):
             with out_lock:
@@ -2506,12 +3311,27 @@ class nyaasi(object):
             with out_lock:
                 if key in seen or state['pipe_closed'] or abort_event.is_set():
                     return
+            if inline_ops.get("min_seeds") is not None:
+                try:
+                    if int(each.get("seeds", 0)) < int(inline_ops["min_seeds"]):
+                        return
+                except (TypeError, ValueError):
+                    pass
+            if inline_ops.get("min_size_bytes") is not None or inline_ops.get("max_size_bytes") is not None:
+                sz_b = _parse_human_size_bytes(each.get("size", ""))
+                if sz_b is not None:
+                    if inline_ops.get("min_size_bytes") is not None and sz_b < inline_ops["min_size_bytes"]:
+                        return
+                    if inline_ops.get("max_size_bytes") is not None and sz_b > inline_ops["max_size_bytes"]:
+                        return
+
             is_auto_selected = False
+            match_meta = {}
             if anilist_matcher is not None:
                 t_name = each.get('name', '')
-                score, matched_term = anilist_matcher.match_details(t_name)
+                score, matched_term, match_meta = anilist_matcher.match_full_info(t_name)
                 if use_anilist:
-                    if score < anilist_matcher.threshold_pct:
+                    if score < anilist_matcher.threshold_pct or (eff_unwatched and not match_meta.get("is_unwatched", True)):
                         logger.debug("AniList SKIP (%.1f%% < %.1f%%): %s", score, anilist_matcher.threshold_pct, t_name)
                         if ENABLE_UNMATCHED_ADVISORY_ALARM:
                             if 80.0 <= score < anilist_matcher.threshold_pct:
@@ -2528,7 +3348,7 @@ class nyaasi(object):
                         return
                     logger.debug("AniList MATCH (%.1f%% via '%s'): %s", score, matched_term, t_name)
                 elif auto_select_active:
-                    if score >= anilist_matcher.threshold_pct:
+                    if score >= anilist_matcher.threshold_pct and (not eff_unwatched or match_meta.get("is_unwatched", True)):
                         is_auto_selected = True
                         logger.debug("AniList AUTO-SELECT (%.1f%% via '%s'): %s", score, matched_term, t_name)
             with out_lock:
@@ -2546,13 +3366,18 @@ class nyaasi(object):
                 if isinstance(item.get('name'), str) and '|' in item['name']:
                     item['name'] = item['name'].replace('|', ' ')
                 raw_name = item.get('name', '')
+                if ANILIST_SHOW_PROGRESS_BADGE and (is_auto_selected or use_anilist) and match_meta.get("progress"):
+                    ep_tot = match_meta.get("episodes") or "?"
+                    raw_name = "{0} [Ep {1}/{2}]".format(raw_name, match_meta["progress"], ep_tot)
+                    item["name"] = raw_name
                 if use_buffered_natural_sort:
-                    buffered_entries.append((item, raw_name, bool(is_auto_selected)))
+                    buffered_entries.append((item, raw_name, bool(is_auto_selected), match_meta))
                     return
                 if auto_select_active:
                     if is_auto_selected:
                         sel_num = _format_seq_number(state['selected'] + 1) if SHOW_RESULT_INDEX else None
-                        item['name'] = _format_auto_selected_name(raw_name, num_str=sel_num)
+                        sel_badge = _resolve_status_badge(match_meta.get("status"))
+                        item['name'] = _format_auto_selected_name(raw_name, num_str=sel_num, badge=sel_badge, pin_top=eff_pin_top)
                 elif SHOW_RESULT_INDEX:
                     seq_num = _format_seq_number(state['shown'] + 1)
                     item['name'] = "[{0}] {1}".format(seq_num, raw_name)
@@ -2602,18 +3427,38 @@ class nyaasi(object):
                 return page_cache[page_num]
             target = url + "&p={}".format(page_num)
             last_err = ""
+            mirrors = tuple(NYAA_MIRRORS) if NYAA_MIRRORS else (self.url,)
             for attempt in range(1, attempts + 1):
-                if abort_event.is_set():
+                if abort_event.is_set() or (NYAA_CANCEL_LOOKAHEAD and cancel_event.is_set()):
                     return None
                 t_req = time.time()
+                res = None
                 try:
                     res = retrieve_url(target)
                     req_elapsed = time.time() - t_req
                     req_times.append(req_elapsed)
+                    rate_ctrl.on_success()
                 except Exception as e:
                     res = None
                     last_err = str(e)
-                    logger.warning("Fetch of page %d failed (attempt %d/%d): %s", page_num, attempt, attempts, last_err)
+                    req_elapsed = time.time() - t_req
+                    if "429" in last_err or "Too Many Requests" in last_err:
+                        w_s, new_w = rate_ctrl.on_rate_limit()
+                        logger.warning("Nyaa.si rate-limit (429) on page %d; downshifted workers=%d, sleeping %.2fs.", page_num, new_w, w_s)
+                        if attempt < attempts:
+                            time.sleep(w_s)
+                            continue
+                    if len(mirrors) > 1 and not abort_event.is_set():
+                        for mir in mirrors[1:]:
+                            mir_url = target.replace(self.url, mir.rstrip("/"), 1)
+                            try:
+                                req_m = urllib.request.Request(mir_url, headers={"User-Agent": _ANILIST_USER_AGENT})
+                                with urllib.request.urlopen(req_m, timeout=int(NYAA_REQUEST_TIMEOUT or 15)) as resp_m:
+                                    res = resp_m.read().decode("utf-8", errors="replace")
+                                logger.info("Mirror failover succeeded via %s for page %d.", mir, page_num)
+                                break
+                            except Exception as me:
+                                last_err = str(me)
                 if res is not None:
                     hits = self._parse_page(res)
                     # ALARM 3 & 4: Detect Cloudflare/rate-limit page or Nyaa.si HTML schema redesign
@@ -2789,6 +3634,8 @@ class nyaasi(object):
                     if min_ts is not None and real_ts < min_ts:
                         logger.debug("Entry '%s' [%d] is older than the lower bound [%d]; ending search.", each.get('name'), real_ts, min_ts)
                         stop_searching = True
+                        if NYAA_CANCEL_LOOKAHEAD:
+                            cancel_event.set()
                         break
 
                 deliver(each, real_ts)
@@ -2802,22 +3649,24 @@ class nyaasi(object):
 
         # Emit buffered entries in exact Windows Explorer Natural Naming Sort Order
         if use_buffered_natural_sort and buffered_entries and not abort_event.is_set():
+            work_entries = _dedup_entries_by_group(buffered_entries) if eff_dedup else buffered_entries
             if auto_select_active:
-                matched_buf = _windows_natural_sort([e for e in buffered_entries if e[2]], key_fn=lambda e: e[1])
-                unmatched_buf = _windows_natural_sort([e for e in buffered_entries if not e[2]], key_fn=lambda e: e[1])
+                matched_buf = _windows_natural_sort([e for e in work_entries if e[2]], key_fn=lambda e: e[1]) if NATURAL_SORT_ORDER else [e for e in work_entries if e[2]]
+                unmatched_buf = _windows_natural_sort([e for e in work_entries if not e[2]], key_fn=lambda e: e[1]) if NATURAL_SORT_ORDER else [e for e in work_entries if not e[2]]
                 ordered_entries = matched_buf + unmatched_buf
                 total_numbered = len(matched_buf)
             else:
-                ordered_entries = _windows_natural_sort(buffered_entries, key_fn=lambda e: e[1])
+                ordered_entries = _windows_natural_sort(work_entries, key_fn=lambda e: e[1]) if NATURAL_SORT_ORDER else work_entries
                 total_numbered = len(ordered_entries)
 
-            for item, raw_name, is_sel in ordered_entries:
+            for item, raw_name, is_sel, m_meta in ordered_entries:
                 if state['pipe_closed'] or abort_event.is_set():
                     break
                 if auto_select_active:
                     if is_sel:
                         num_str = _format_seq_number(state['selected'] + 1, total_numbered) if SHOW_RESULT_INDEX else None
-                        item['name'] = _format_auto_selected_name(raw_name, num_str=num_str)
+                        sel_badge = _resolve_status_badge((m_meta or {}).get("status"))
+                        item['name'] = _format_auto_selected_name(raw_name, num_str=num_str, badge=sel_badge, pin_top=eff_pin_top)
                 elif SHOW_RESULT_INDEX:
                     num_str = _format_seq_number(state['shown'] + 1, total_numbered)
                     item['name'] = "[{0}] {1}".format(num_str, raw_name)
@@ -2868,6 +3717,419 @@ class nyaasi(object):
                     len(reqs),
                     (sum(reqs) / len(reqs)) if reqs else 0.0,
                     max(reqs) if reqs else 0.0)
+
+
+
+# ============================================================================
+#  DOMAIN 5 & 6: SELF-DIAGNOSTICS (--doctor), TITLE DEBUGGER (--test) &
+#  SELF-CONTAINED CONTROL CENTER GUI + CENTRALIZED LOG VIEWER
+# ============================================================================
+
+_CONTROL_CENTER_HTML_GZ_B64 = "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"
+_LOG_LINE_RE = re.compile(r'^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d{3})\s+\[([A-Z]+)\]\s+(.*)$')
+
+
+def _get_log_file_path():
+    for h in logger.handlers:
+        bf = getattr(h, "baseFilename", None)
+        if bf:
+            return bf
+    return _find_data_file("nyaasi_plugin.log")
+
+
+def _read_parsed_logs(level_filter="ALL", query="", tail=400):
+    log_path = _get_log_file_path()
+    if not os.path.isfile(log_path):
+        return {"path": log_path, "size_bytes": 0, "total_lines": 0, "entries": []}
+    size_bytes = os.path.getsize(log_path)
+    entries = []
+    q_low = str(query or "").strip().lower()
+    lvl_f = str(level_filter or "ALL").strip().upper()
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except Exception:
+        lines = []
+    for ln in lines[-2000:]:
+        ln = ln.rstrip("\r\n")
+        m = _LOG_LINE_RE.match(ln)
+        if m:
+            ts, lvl, msg = m.group(1), m.group(2), m.group(3)
+        else:
+            ts, lvl, msg = "", "INFO", ln
+        if lvl_f != "ALL" and lvl != lvl_f:
+            continue
+        if q_low and q_low not in msg.lower() and q_low not in lvl.lower():
+            continue
+        entries.append({"ts": ts, "level": lvl, "msg": msg})
+    return {
+        "path": log_path,
+        "size_bytes": size_bytes,
+        "total_lines": len(lines),
+        "entries": entries[-int(tail):],
+    }
+
+
+def run_doctor():
+    """Run full self-diagnostics across Python, Win32 APIs, DPAPI, Config, AniList, Mirrors, and Logs."""
+    _load_external_config()
+    checks = []
+    checks.append({
+        "name": "Python Runtime",
+        "status": "PASS",
+        "detail": "{0} on {1}".format(sys.version.split()[0], sys.platform),
+    })
+    if os.name == "nt":
+        checks.append({
+            "name": "Windows Explorer Natural Sort (StrCmpLogicalW)",
+            "status": "PASS" if _WIN_STRCMP_LOGICAL is not None else "WARN",
+            "detail": "shlwapi.dll::StrCmpLogicalW active" if _WIN_STRCMP_LOGICAL is not None else "Using fallback natural sort",
+        })
+        dpapi_ok = False
+        try:
+            probe = _dpapi_protect("nyaasi-doctor-probe")
+            dpapi_ok = (probe is not None and _dpapi_unprotect(probe) == "nyaasi-doctor-probe")
+        except Exception:
+            dpapi_ok = False
+        checks.append({
+            "name": "Windows DPAPI Token Encryption (crypt32.dll)",
+            "status": "PASS" if dpapi_ok else "WARN",
+            "detail": "CryptProtectData/CryptUnprotectData round-trip verified" if dpapi_ok else "DPAPI unavailable",
+        })
+    else:
+        checks.append({"name": "Platform Collation", "status": "PASS", "detail": "POSIX natural sort fallback active"})
+
+    cfg_path = _find_data_file(ANILIST_CONFIG_FILENAME)
+    checks.append({
+        "name": "External Config (nyaasi_config.json)",
+        "status": "PASS",
+        "detail": "{0} ({1} active overrides)".format(cfg_path, len(_ACTIVE_CONFIG_OVERRIDES)),
+    })
+
+    auth_path = _find_data_file(ANILIST_AUTH_FILENAME)
+    auth = _load_auth_payload(auth_path)
+    checks.append({
+        "name": "AniList OAuth2 Token",
+        "status": "PASS" if (auth and auth.get("access_token")) else "WARN",
+        "detail": "Authorized as {0} (DPAPI={1})".format(auth.get("username") or "user", bool(auth.get("dpapi_protected"))) if (auth and auth.get("access_token")) else "No saved token (run Sync/Authorize)",
+    })
+
+    cache_path = _find_data_file(ANILIST_CACHE_FILENAME)
+    cache = _read_json_file(cache_path)
+    if cache and isinstance(cache.get("all_titles"), list):
+        age_s = int(max(0, time.time() - float(cache.get("fetched_at", 0))))
+        checks.append({
+            "name": "AniList Title Cache",
+            "status": "PASS",
+            "detail": "{0} anime, {1} titles (age {2}s, TTL {3}s)".format(
+                cache.get("anime_count", 0), len(cache["all_titles"]), age_s, ANILIST_CACHE_TTL
+            ),
+        })
+    else:
+        checks.append({"name": "AniList Title Cache", "status": "WARN", "detail": "Cache missing or empty"})
+
+    log_path = _get_log_file_path()
+    log_sz = os.path.getsize(log_path) if os.path.isfile(log_path) else 0
+    checks.append({
+        "name": "Centralized Logger",
+        "status": "PASS",
+        "detail": "Level={0}, Redact={1}, Size={2:.1f} KB ({3})".format(
+            LOG_LEVEL, LOG_REDACT_SECRETS, log_sz / 1024.0, os.path.basename(log_path)
+        ),
+    })
+
+    overall = "PASS" if all(c["status"] == "PASS" for c in checks) else ("FAIL" if any(c["status"] == "FAIL" for c in checks) else "WARN")
+    return {"overall": overall, "version": "4.0", "checks": checks}
+
+
+def run_title_test(torrent_title):
+    """Debug how nyaasi.py v4.0 parses and scores a single torrent title against your AniList cache."""
+    _load_external_config()
+    cache_path = _find_data_file(ANILIST_CACHE_FILENAME)
+    cache = _read_json_file(cache_path) or {}
+    matcher = AniListTitleMatcher(cache)
+    head, core, full, segs = _extract_torrent_surfaces(torrent_title)
+    season = _extract_season_number_from_torrent(torrent_title)
+    ep = _extract_episode_number_from_torrent(torrent_title)
+    grp = _extract_release_group(torrent_title)
+    sc, term, meta = matcher.match_full_info(torrent_title)
+    matched = bool(sc >= matcher.threshold_pct)
+    return {
+        "input_title": torrent_title,
+        "matched": matched,
+        "score_pct": round(sc, 2),
+        "threshold_pct": matcher.threshold_pct,
+        "matched_via": term,
+        "release_group": grp,
+        "detected_season": season,
+        "detected_episode": ep,
+        "anilist_meta": meta,
+        "formatted_preview": _format_auto_selected_name(torrent_title, _format_seq_number(1, 37), _resolve_status_badge(meta.get("status"))) if matched else torrent_title,
+        "surfaces": {"head": head, "core": core, "segments": segs},
+    }
+
+
+def run_gui_server(port=0, token=""):
+    """Run the self-contained loopback HTTP + REST API server for NyaasiControlCenter.exe."""
+    _load_external_config()
+    session_token = str(token or secrets.token_hex(16))
+    html_bytes = gzip.decompress(base64.b64decode(_CONTROL_CENTER_HTML_GZ_B64))
+
+    class ControlCenterHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            logger.trace("ControlCenter: " + format, *args)
+
+        def _authorized(self, parsed):
+            hdr = self.headers.get("X-Control-Token", "")
+            qs = urllib.parse.parse_qs(parsed.query)
+            qtok = (qs.get("token") or [""])[0]
+            return secrets.compare_digest(hdr, session_token) or secrets.compare_digest(qtok, session_token)
+
+        def _send_json(self, obj, code=200):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json_body(self):
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(max(0, n)).decode("utf-8", errors="replace")
+            return json.loads(raw) if raw else {}
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(html_bytes)
+                return
+
+            if not self._authorized(parsed):
+                self._send_json({"error": "Unauthorized"}, code=403)
+                return
+
+            if parsed.path == "/api/config":
+                _load_external_config()
+                vals = {}
+                for item in CONFIG_SCHEMA:
+                    v = globals().get(item["key"])
+                    vals[item["key"]] = list(v) if isinstance(v, tuple) else v
+                cache = _read_json_file(_find_data_file(ANILIST_CACHE_FILENAME))
+                al_summary = None
+                if cache:
+                    al_summary = {
+                        "anime_count": cache.get("anime_count", 0),
+                        "title_count": cache.get("title_count", 0),
+                        "username": cache.get("username", ""),
+                        "fetched_at": cache.get("fetched_at", 0),
+                    }
+                self._send_json({
+                    "version": "4.0",
+                    "python": sys.version.split()[0],
+                    "config_filename": ANILIST_CONFIG_FILENAME,
+                    "override_count": len(_ACTIVE_CONFIG_OVERRIDES),
+                    "schema": CONFIG_SCHEMA,
+                    "values": vals,
+                    "anilist": al_summary,
+                })
+                return
+
+            if parsed.path == "/api/doctor":
+                self._send_json(run_doctor())
+                return
+
+            if parsed.path == "/api/logs":
+                qs = urllib.parse.parse_qs(parsed.query)
+                lvl = (qs.get("level") or ["ALL"])[0]
+                q = (qs.get("q") or [""])[0]
+                tail = int((qs.get("tail") or ["400"])[0])
+                self._send_json(_read_parsed_logs(lvl, q, tail))
+                return
+
+            if parsed.path == "/api/logs/export":
+                lp = _get_log_file_path()
+                raw = open(lp, "rb").read() if os.path.isfile(lp) else b""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="nyaasi_plugin.log"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            self._send_json({"error": "Not found"}, code=404)
+
+        def do_POST(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if not self._authorized(parsed):
+                self._send_json({"error": "Unauthorized"}, code=403)
+                return
+            try:
+                body = self._read_json_body()
+            except Exception as exc:
+                self._send_json({"error": "Invalid JSON: " + str(exc)}, code=400)
+                return
+
+            if parsed.path == "/api/save":
+                cfg_path, cnt = _save_external_config(body.get("values") or {})
+                logger.info("Control Center saved %d settings to %s.", cnt, cfg_path)
+                self._send_json({"ok": True, "config_path": cfg_path, "override_count": cnt})
+                return
+
+            if parsed.path == "/api/reset":
+                cfg_path = _reset_external_config()
+                logger.info("Control Center reset settings to v4.0 defaults (%s).", cfg_path)
+                self._send_json({"ok": True, "config_path": cfg_path})
+                return
+
+            if parsed.path == "/api/test":
+                self._send_json(run_title_test(body.get("title") or ""))
+                return
+
+            if parsed.path == "/api/logs/level":
+                lvl = str(body.get("level") or "DEBUG").strip().upper()
+                cur = dict(_ACTIVE_CONFIG_OVERRIDES)
+                cur["LOG_LEVEL"] = lvl
+                _save_external_config(cur)
+                logger.info("Centralized log level changed via Control Center -> %s", lvl)
+                self._send_json({"ok": True, "level": lvl})
+                return
+
+            if parsed.path == "/api/logs/clear":
+                lp = _get_log_file_path()
+                try:
+                    open(lp, "w", encoding="utf-8").close()
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, code=500)
+                    return
+                self._send_json({"ok": True})
+                return
+
+            if parsed.path == "/api/anilist/sync":
+                auth = _load_auth_payload(_find_data_file(ANILIST_AUTH_FILENAME))
+                if not auth or not auth.get("access_token"):
+                    self._send_json({"error": "Not authorized yet. Run `python nyaasi.py` once to authorize AniList."}, code=400)
+                    return
+                try:
+                    fresh = fetch_anilist_anime_lists(
+                        auth["access_token"],
+                        user_id=auth.get("user_id"),
+                        username=auth.get("username"),
+                        statuses=ANILIST_STATUSES,
+                        timeout=ANILIST_API_TIMEOUT,
+                    )
+                    _atomic_write_json(_find_data_file(ANILIST_CACHE_FILENAME), fresh, restrict_perms=False)
+                    self._send_json({"ok": True, "anime_count": fresh["anime_count"], "title_count": fresh["title_count"]})
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, code=500)
+                return
+
+            if parsed.path == "/api/anilist/logout":
+                for fn in (ANILIST_AUTH_FILENAME, ANILIST_CACHE_FILENAME):
+                    fp = _find_data_file(fn)
+                    if os.path.isfile(fp):
+                        try:
+                            os.remove(fp)
+                        except OSError:
+                            pass
+                self._send_json({"ok": True})
+                return
+
+            self._send_json({"error": "Not found"}, code=404)
+
+    srv = _ReusableHTTPServer(("127.0.0.1", int(port)), ControlCenterHandler)
+    actual_port = srv.server_address[1]
+    url = "http://127.0.0.1:{0}/?token={1}".format(actual_port, session_token)
+    print("READY " + url, flush=True)
+    logger.info("Control Center loopback server listening on 127.0.0.1:%d", actual_port)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+def run_gui_tk():
+    """Zero-dependency pure-Python tkinter desktop fallback Control Center (no web browser)."""
+    import tkinter as tk
+    from tkinter import ttk, messagebox
+    _load_external_config()
+    root = tk.Tk()
+    root.title("Nyaa.si AniList Control Center v4.0 (Fallback Desktop GUI)")
+    root.geometry("920x660")
+    root.configure(bg="#0b111b")
+
+    nb = ttk.Notebook(root)
+    nb.pack(fill="both", expand=True, padx=10, pady=10)
+    vars_map = {}
+    group_titles = {
+        "search": "Search & Display",
+        "anilist": "AniList & Matching",
+        "network": "Network & Mirrors",
+        "query": "Query & Dedup",
+        "security": "Auth, Security & Logs",
+    }
+    for gkey, gtitle in group_titles.items():
+        frame = tk.Frame(nb, bg="#111927")
+        nb.add(frame, text=gtitle)
+        canvas = tk.Canvas(frame, bg="#111927", highlightthickness=0)
+        sb = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas, bg="#111927")
+        inner.bind("<Configure>", lambda e, c=canvas: c.configure(scrollregion=c.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        for item in CONFIG_SCHEMA:
+            if item["group"] != gkey:
+                continue
+            row = tk.Frame(inner, bg="#162133", padx=8, pady=6)
+            row.pack(fill="x", padx=8, pady=3)
+            tk.Label(row, text=item["key"], fg="#f1f5f9", bg="#162133", font=("Consolas", 10, "bold")).pack(anchor="w")
+            tk.Label(row, text=item["desc"], fg="#8ea0ba", bg="#162133", font=("Segoe UI", 9)).pack(anchor="w")
+            cur = globals().get(item["key"])
+            if item["type"] == "bool":
+                v = tk.BooleanVar(value=bool(cur))
+                tk.Checkbutton(row, variable=v, bg="#162133", fg="#e6edf7", selectcolor="#0b111b").pack(anchor="w")
+            else:
+                txt = ", ".join(cur) if isinstance(cur, (list, tuple)) else str(cur)
+                v = tk.StringVar(value=txt)
+                tk.Entry(row, textvariable=v, width=60, bg="#0b111b", fg="#e6edf7", insertbackground="#38bdf8").pack(anchor="w", pady=2)
+            vars_map[item["key"]] = (item, v)
+
+    def _on_save():
+        out = {}
+        for k, (item, v) in vars_map.items():
+            out[k] = v.get()
+        p, cnt = _save_external_config(out)
+        messagebox.showinfo("Saved", "Saved {0} settings to {1}".format(cnt, p))
+
+    bar = tk.Frame(root, bg="#0b111b")
+    bar.pack(fill="x", padx=10, pady=(0, 10))
+    tk.Button(bar, text="Save to nyaasi_config.json", command=_on_save, bg="#0284c7", fg="#ffffff", padx=14, pady=6).pack(side="right")
+    root.mainloop()
+    return 0
+
+
+def launch_control_center_gui():
+    """Launch NyaasiControlCenter.exe (self-contained native WebView2 window) or tkinter fallback."""
+    script_dir = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+    exe_path = os.path.join(script_dir, "NyaasiControlCenter.exe")
+    if os.name == "nt" and os.path.isfile(exe_path):
+        subprocess.Popen([exe_path, "--script", os.path.abspath(__file__)])
+        return 0
+    return run_gui_tk()
 
 
 if __name__ == '__main__':

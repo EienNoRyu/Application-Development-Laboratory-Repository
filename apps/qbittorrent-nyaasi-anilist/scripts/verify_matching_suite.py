@@ -740,7 +740,178 @@ def main():
     all_v39_ok = all(v["passed"] for v in v39_tests.values())
     report["v39_pin_top_tests"] = {"passed": all_v39_ok, "cases": v39_tests}
 
-    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok and all_num_ok and all_as_ok and all_v38_ok and all_v39_ok)
+    # 10. Issues #22-#28 (v4.0): All 6 Domains + Self-Contained Control Center REST API & Centralized Logs
+    v40_tests = {}
+    import tempfile, urllib.request as _ureq, urllib.error as _uerr
+
+    # D1 (Issue #22): External nyaasi_config.json override & reset
+    with tempfile.TemporaryDirectory() as td:
+        cfg_p = os.path.join(td, "nyaasi_config.json")
+        orig_par = nyaasi.PARALLEL_FETCHES
+        try:
+            nyaasi._save_external_config({"PARALLEL_FETCHES": 3, "ANILIST_MATCH_THRESHOLD": 92}, cfg_p)
+            ov_ok = (nyaasi.PARALLEL_FETCHES == 3 and nyaasi.ANILIST_MATCH_THRESHOLD == 92)
+            nyaasi._reset_external_config(cfg_p)
+            rs_ok = (nyaasi.PARALLEL_FETCHES == orig_par and not os.path.exists(cfg_p))
+        finally:
+            nyaasi._reset_external_config(cfg_p)
+        v40_tests["V40_D1_external_config_override_and_reset"] = {
+            "passed": bool(ov_ok and rs_ok and len(nyaasi.CONFIG_SCHEMA) >= 50),
+            "schema_count": len(nyaasi.CONFIG_SCHEMA),
+            "override_ok": ov_ok,
+            "reset_ok": rs_ok,
+        }
+
+    # D2 (Issue #23): Relations, progress-aware unwatched verdict & 3-gram pre-filter
+    prog_cache = {
+        "anime": [{
+            "id": 999001, "status": "CURRENT", "progress": 8, "episodes": 12,
+            "romaji": "Hotel Inhumans 2nd Season", "english": "Hotel Inhumans Season 2",
+            "native": None, "userPreferred": "Hotel Inhumans 2nd Season",
+            "synonyms": ["Hotel Inhumans S2"],
+            "relations": [{"type": "PREQUEL", "id": 999000, "romaji": "Hotel Inhumans", "english": "Hotel Inhumans"}],
+            "all_titles": ["Hotel Inhumans 2nd Season", "Hotel Inhumans Season 2", "Hotel Inhumans S2"],
+        }],
+        "all_titles": ["Hotel Inhumans 2nd Season", "Hotel Inhumans Season 2", "Hotel Inhumans S2"],
+    }
+    pm = nyaasi.AniListTitleMatcher(prog_cache)
+    sc_w, _, meta_w = pm.match_full_info("[SubsPlease] Hotel Inhumans S2 - 05 (1080p).mkv")
+    sc_u, _, meta_u = pm.match_full_info("[SubsPlease] Hotel Inhumans S2 - 10 (1080p).mkv")
+    v40_tests["V40_D2_relations_progress_unwatched_and_ngram"] = {
+        "passed": bool(sc_w == 100.0 and meta_w["is_unwatched"] is False and sc_u == 100.0 and meta_u["is_unwatched"] is True and meta_u["progress"] == 8 and meta_u["episodes"] == 12),
+        "ep5_unwatched": meta_w["is_unwatched"],
+        "ep10_unwatched": meta_u["is_unwatched"],
+    }
+
+    # D3 (Issue #24): Adaptive rate-limit concurrency downshift & recovery
+    rc = nyaasi._AdaptiveRateController(6)
+    _, w1 = rc.on_rate_limit()
+    _, w2 = rc.on_rate_limit()
+    for _ in range(4):
+        rc.on_success()
+    w3 = rc.current_workers
+    v40_tests["V40_D3_adaptive_rate_limit_controller"] = {
+        "passed": bool(w1 == 3 and w2 == 1 and w3 == 2),
+        "downshift_1": w1, "downshift_2": w2, "recovered": w3,
+    }
+
+    # D4 (Issue #25): Inline query operators, group dedup & status-tier badges
+    q_cl, ops = nyaasi.parse_inline_operators("subsplease 1080p -al:current,plan -min 20 -size 200M..2G -dedup -unwatched -pin:off")
+    dedup_in = [
+        ({"seeds": 50}, "[Erai-raws] Hotel Inhumans S2 - 10 [1080p].mkv", True, {}),
+        ({"seeds": 40}, "[SubsPlease] Hotel Inhumans S2 - 10 (1080p).mkv", True, {}),
+        ({"seeds": 90}, "[ToonsHub] Hotel Inhumans S2 - 10 1080p.mkv", True, {}),
+    ]
+    dedup_out = nyaasi._dedup_entries_by_group(dedup_in, ("SubsPlease", "Erai-raws", "ToonsHub"))
+    orig_tier = nyaasi.ENABLE_STATUS_TIER_BADGES
+    nyaasi.ENABLE_STATUS_TIER_BADGES = True
+    try:
+        b_cur = nyaasi._resolve_status_badge("CURRENT")
+        b_pln = nyaasi._resolve_status_badge("PLANNING")
+        b_cmp = nyaasi._resolve_status_badge("COMPLETED")
+    finally:
+        nyaasi.ENABLE_STATUS_TIER_BADGES = orig_tier
+    v40_tests["V40_D4_inline_operators_dedup_and_status_tiers"] = {
+        "passed": bool(
+            q_cl == "subsplease 1080p"
+            and ops["al_statuses"] == ("CURRENT", "PLANNING")
+            and ops["min_seeds"] == 20
+            and ops["min_size_bytes"] == 200 * 1024 * 1024
+            and ops["max_size_bytes"] == 2 * 1024 * 1024 * 1024
+            and ops["dedup"] is True and ops["unwatched_only"] is True and ops["pin_override"] is False
+            and len(dedup_out) == 1 and "[SubsPlease]" in dedup_out[0][1]
+            and b_cur == nyaasi.STATUS_BADGE_CURRENT and b_pln == nyaasi.STATUS_BADGE_PLANNING and b_cmp == nyaasi.STATUS_BADGE_COMPLETED
+        ),
+        "clean_query": q_cl, "dedup_winner": dedup_out[0][1] if dedup_out else "",
+    }
+
+    # D5 (Issue #26): Windows DPAPI token encryption, cross-process lock & log secret redaction
+    dpapi_rt = True
+    if os.name == "nt":
+        enc = nyaasi._dpapi_protect("secret-test-token-v40")
+        dpapi_rt = bool(enc and enc != "secret-test-token-v40" and nyaasi._dpapi_unprotect(enc) == "secret-test-token-v40")
+    rec = nyaasi.logging.LogRecord("nyaasi_plugin", nyaasi.logging.INFO, "", 0, "Auth Bearer abcdef1234567890xyz access_token=tok999999", (), None)
+    nyaasi._SecretRedactingFilter().filter(rec)
+    redact_ok = ("abcdef1234567890xyz" not in rec.msg and "tok999999" not in rec.msg and "[REDACTED]" in rec.msg)
+    v40_tests["V40_D5_dpapi_lock_and_log_redaction"] = {
+        "passed": bool(dpapi_rt and redact_ok),
+        "dpapi_roundtrip_ok": dpapi_rt, "log_redaction_ok": redact_ok,
+    }
+
+    # D6 (Issue #27): --doctor & --test
+    doc_rep = nyaasi.run_doctor()
+    tst_rep = nyaasi.run_title_test("[SubsPlease] Hotel Inhumans S2 - 10 (1080p) [7B9C4C61].mkv")
+    v40_tests["V40_D6_cli_doctor_and_title_test"] = {
+        "passed": bool(doc_rep.get("version") == "4.0" and len(doc_rep.get("checks") or []) >= 5 and tst_rep.get("detected_episode") == 10 and tst_rep.get("release_group") == "SubsPlease"),
+        "doctor_overall": doc_rep.get("overall"),
+        "test_matched": tst_rep.get("matched"),
+    }
+
+    # D7 (Issue #28): Self-contained Control Center loopback server REST API & Centralized Logs
+    gui_api_ok = False
+    gui_api_info = {}
+    nyaasi_script_file = os.path.abspath(nyaasi.__file__)
+    srv_proc = subprocess.Popen(
+        [sys.executable, "-u", nyaasi_script_file, "--gui-server", "--port", "0", "--token", "lbbdsatok40"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"
+    )
+    try:
+        ready_line = ""
+        t_wait = time.time()
+        while time.time() - t_wait < 10.0:
+            ln = srv_proc.stdout.readline()
+            if ln.startswith("READY http://"):
+                ready_line = ln.strip()
+                break
+        if ready_line:
+            base_url = ready_line.split(" ", 1)[1].split("/?")[0]
+            # 1. GET / HTML
+            html_body = _ureq.urlopen(base_url + "/", timeout=5).read().decode("utf-8")
+            # 2. Unauthorized check -> 403
+            unauth_403 = False
+            try:
+                _ureq.urlopen(base_url + "/api/config", timeout=5)
+            except _uerr.HTTPError as he:
+                unauth_403 = (he.code == 403)
+            # 3. Authorized GET /api/config, /api/doctor, /api/logs, POST /api/test
+            def _authed(path, payload=None):
+                data = json.dumps(payload).encode("utf-8") if payload is not None else None
+                rq = _ureq.Request(base_url + path, data=data, method="POST" if data is not None else "GET")
+                rq.add_header("X-Control-Token", "lbbdsatok40")
+                if data is not None:
+                    rq.add_header("Content-Type", "application/json")
+                return json.loads(_ureq.urlopen(rq, timeout=5).read().decode("utf-8"))
+            cfg_res = _authed("/api/config")
+            doc_res = _authed("/api/doctor")
+            log_res = _authed("/api/logs?level=ALL&tail=50")
+            tst_res = _authed("/api/test", {"title": "[SubsPlease] Hotel Inhumans S2 - 10 (1080p) [7B9C4C61].mkv"})
+            gui_api_ok = bool(
+                "Nyaa.si AniList Control Center v4.0" in html_body
+                and unauth_403
+                and len(cfg_res.get("schema") or []) >= 50
+                and doc_res.get("version") == "4.0"
+                and "entries" in log_res
+                and tst_res.get("detected_episode") == 10
+            )
+            gui_api_info = {
+                "html_loaded": "Nyaa.si AniList Control Center v4.0" in html_body,
+                "unauth_403_enforced": unauth_403,
+                "schema_fields": len(cfg_res.get("schema") or []),
+                "doctor_overall": doc_res.get("overall"),
+                "log_total_lines": log_res.get("total_lines"),
+            }
+    finally:
+        srv_proc.terminate()
+        try:
+            srv_proc.wait(timeout=5)
+        except Exception:
+            srv_proc.kill()
+    v40_tests["V40_D7_gui_server_rest_api_and_centralized_logs"] = {"passed": gui_api_ok, "details": gui_api_info}
+
+    all_v40_ok = all(v["passed"] for v in v40_tests.values())
+    report["v40_all_domains_and_gui_tests"] = {"passed": all_v40_ok, "cases": v40_tests}
+
+    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok and all_num_ok and all_as_ok and all_v38_ok and all_v39_ok and all_v40_ok)
 
     with open(out_report, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)

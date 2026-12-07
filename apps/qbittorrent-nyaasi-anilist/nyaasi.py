@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.5
+#VERSION: 3.6
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -43,6 +43,12 @@ USE_MAGNET_LINKS = True
 # Show Nyaa.si's own UTC date/time in the "Published On" column (True), or
 # qBittorrent's local-time conversion (False). Date filtering is always UTC.
 SHOW_NYAA_UTC_TIME = True
+
+# Prefix each selected/emitted torrent name with its 1-based sequential order
+# in square brackets: [1] ..., [2] ..., [3] ..., ..., [N] ...
+# This shows selection order and total selected count ([N]) directly inside
+# qBittorrent's torrent list. Set False to disable numbering.
+SHOW_RESULT_INDEX = True
 
 # Number of result pages downloaded at the same time.
 # The first round downloads this many pages at once, so a date range that lives in
@@ -279,7 +285,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.5"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.6"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -2430,6 +2436,9 @@ class nyaasi(object):
                             pass
                 if isinstance(item.get('name'), str) and '|' in item['name']:
                     item['name'] = item['name'].replace('|', ' ')
+                if SHOW_RESULT_INDEX:
+                    seq_num = state['shown'] + 1
+                    item['name'] = "[{0}] {1}".format(seq_num, item.get('name', ''))
                 try:
                     prettyPrinter(item)
                     state['shown'] += 1

@@ -11,6 +11,17 @@ import time
 import urllib.parse
 
 
+import re
+
+_DISPLAY_PREFIX_RE = re.compile(r'^(?:\[\u2605\]\s*)?(?:\[(\d+)\]\s+)?')
+
+def strip_display_prefix(name):
+    return _DISPLAY_PREFIX_RE.sub('', name or '', count=1)
+
+def extract_seq_index(name):
+    m = re.match(r'^(?:\[\u2605\]\s*)?\[(\d+)\]\s+', name or '')
+    return int(m.group(1)) if m else None
+
 def run_nova2_query(nova2_path, engines_dir, query, timeout_sec=180):
     """Run a real live search through qBittorrent's native nova2.py engine."""
     cmd = [sys.executable, nova2_path, "nyaasi", "all", query]
@@ -249,8 +260,8 @@ def main():
             ("I14_dec5_6", "I14_dec5_6_no_al", "I14_dec5_6_with_al"),
         ]
         for pname, k_off, k_on in pairs:
-            s_off = {n for n in by_key[k_off]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")}
-            s_on = {n for n in by_key[k_on]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")}
+            s_off = {strip_display_prefix(n) for n in by_key[k_off]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")}
+            s_on = {strip_display_prefix(n) for n in by_key[k_on]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")}
             advisory_rows = [n for n in by_key[k_on]["names"] if n.startswith("!!! [NYAASI ") or n.startswith("!!! [ACTION REQUIRED")]
             subset_ok = s_on.issubset(s_off) if s_off else True
             # Annotate every matched item with its exact trigger term
@@ -433,7 +444,63 @@ def main():
     all_alarms_ok = all(v["passed"] for v in alarm_tests.values())
 
     all_unit_ok = all(v["passed"] for v in u.values())
-    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok)
+    # 6. Issue #15 Discrete Verification: Sequential [1]..[N] Result Numbering (N01-N03)
+    n_tests = {}
+    orig_show_idx = nyaasi.SHOW_RESULT_INDEX
+    try:
+        live_num_ok = True
+        live_num_details = {}
+        if nova2_path and os.path.isfile(nova2_path):
+            for lkey in ("I14_dec6_7_with_al", "I14_dec5_6_with_al", "I14_dec5_6_no_al"):
+                if lkey in by_key:
+                    raw_names = [n for n in by_key[lkey]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")]
+                    idxs = [extract_seq_index(n) for n in raw_names]
+                    expected_seq = list(range(1, len(raw_names) + 1))
+                    seq_ok = (len(raw_names) > 0 and idxs == expected_seq)
+                    live_num_details[lkey] = {
+                        "count": len(raw_names),
+                        "first": raw_names[0][:60] if raw_names else "",
+                        "last": raw_names[-1][:60] if raw_names else "",
+                        "monotonic_1_to_N": seq_ok,
+                    }
+                    if not seq_ok:
+                        live_num_ok = False
+        n_tests["N01_live_nova2_monotonic_1_to_N"] = {"passed": live_num_ok, "details": live_num_details}
+
+        # N02: Default USER SETTING check
+        n_tests["N02_user_setting_default_true"] = {
+            "passed": hasattr(nyaasi, "SHOW_RESULT_INDEX") and bool(orig_show_idx) is True,
+            "default": orig_show_idx,
+        }
+
+        # N03: Toggle SHOW_RESULT_INDEX=False emits unnumbered names while True emits [1], [2]
+        sample_html = (
+            '<table><tbody>'
+            '<tr class="default"><td></td><td><a href="/view/1" title="[SubsPlease] Hotel Inhumans S2 - 10 (1080p).mkv">t1</a></td>'
+            '<td><a href="magnet:?xt=urn:btih:111">m</a></td><td>1.2 GiB</td><td data-timestamp="1796578740">d</td><td>100</td><td>5</td></tr>'
+            '<tr class="default"><td></td><td><a href="/view/2" title="[SubsPlease] Tempal - Item no Chikara - 11 (1080p).mkv">t2</a></td>'
+            '<td><a href="magnet:?xt=urn:btih:222">m</a></td><td>1.2 GiB</td><td data-timestamp="1796578700">d</td><td>100</td><td>5</td></tr>'
+            '</tbody></table>'
+        )
+        nyaasi.SHOW_RESULT_INDEX = True
+        em_on, _ = _run_with_mocks("subsplease 1080p", html_map={1: sample_html})
+        nyaasi.SHOW_RESULT_INDEX = False
+        em_off, _ = _run_with_mocks("subsplease 1080p", html_map={1: sample_html})
+        n_tests["N03_toggle_on_vs_off_unit"] = {
+            "passed": (
+                len(em_on) == 2 and em_on[0]["name"].startswith("[1] ") and em_on[1]["name"].startswith("[2] ")
+                and len(em_off) == 2 and not em_off[0]["name"].startswith("[1] ") and not em_off[1]["name"].startswith("[2] ")
+            ),
+            "on_names": [r["name"] for r in em_on],
+            "off_names": [r["name"] for r in em_off],
+        }
+    finally:
+        nyaasi.SHOW_RESULT_INDEX = orig_show_idx
+
+    all_num_ok = all(v["passed"] for v in n_tests.values())
+    report["numbering_feature_tests"] = {"passed": all_num_ok, "cases": n_tests}
+
+    report["all_passed"] = bool(report["deterministic_replay"]["passed"] and all_unit_ok and adv_ok and live_ok and all_alarms_ok and all_num_ok)
 
     with open(out_report, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)

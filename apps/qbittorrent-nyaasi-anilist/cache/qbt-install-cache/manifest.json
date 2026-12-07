@@ -1,11 +1,11 @@
 {
-  "file": "qbt_portable_win64.zip",
-  "plugin_version": "4.0",
-  "updated_utc": "2026-12-07T11:15:37Z",
-  "note": "Permanent portable Windows 64-bit qBittorrent installation cache",
-  "size_bytes": 95228008,
-  "cache_dir": "apps/qbittorrent-nyaasi-anilist/cache/qbt-install-cache",
-  "qbt_version": "v5.3.1",
   "parent_branch": "qbittorrent-nyaasi-anilist",
-  "sha256": "84290e3c01dbd1920374827fdb5932ef78ad6c54f3d743ac92078cea547036e0"
+  "cache_dir": "apps/qbittorrent-nyaasi-anilist/cache/qbt-install-cache",
+  "size_bytes": 95228008,
+  "note": "Permanent portable Windows 64-bit qBittorrent installation cache",
+  "sha256": "84290e3c01dbd1920374827fdb5932ef78ad6c54f3d743ac92078cea547036e0",
+  "updated_utc": "2026-12-07T11:22:23Z",
+  "qbt_version": "v5.3.1",
+  "file": "qbt_portable_win64.zip",
+  "plugin_version": "4.0"
 }

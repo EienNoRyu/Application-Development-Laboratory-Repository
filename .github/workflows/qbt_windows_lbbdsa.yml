@@ -1,15 +1,17 @@
-name: Windows qBittorrent LBBDSA & Permanent Branch Cache
+name: Windows qBittorrent LBBDSA & Parent Branch Cache
 
 on:
   push:
     branches: [ "Master", "qbittorrent-nyaasi-anilist" ]
     paths:
-      - "apps/qbittorrent-nyaasi-anilist/**"
+      - "apps/qbittorrent-nyaasi-anilist/nyaasi.py"
+      - "apps/qbittorrent-nyaasi-anilist/scripts/**"
+      - "apps/qbittorrent-nyaasi-anilist/test_data/**"
       - ".github/workflows/qbt_windows_lbbdsa.yml"
   workflow_dispatch:
     inputs:
       release_tag_override:
-        description: "Optional custom GitHub Release tag (e.g. v3.5-issue14-before-fix-evidence)"
+        description: "Optional custom GitHub Release tag (e.g. v3.7-lbbdsa-verified)"
         required: false
         default: ""
       is_prerelease:
@@ -54,25 +56,31 @@ jobs:
           }
           ffmpeg -version | Select-Object -First 1
 
-      - name: Restore or Install Portable Windows qBittorrent (qbt-install-cache)
+      - name: Restore or Install Portable Windows qBittorrent (from Parent Branch Cache)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $qbtRoot = "C:\qbt_portable"
           $cacheZip = "C:\qbt_portable_win64.zip"
+          $localCachePath = "apps\qbittorrent-nyaasi-anilist\cache\qbt-install-cache\qbt_portable_win64.zip"
           New-Item -ItemType Directory -Force -Path $qbtRoot | Out-Null
 
           $restored = $false
           try {
-            git fetch origin qbt-install-cache --depth=1 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              git show origin/qbt-install-cache:qbt_portable_win64.zip > $cacheZip 2>$null
-              if ((Test-Path $cacheZip) -and ((Get-Item $cacheZip).Length -gt 10000000)) {
-                Expand-Archive -Path $cacheZip -DestinationPath $qbtRoot -Force
-                if (Test-Path "$qbtRoot\qbittorrent.exe") {
-                  $restored = $true
-                  Write-Host "[CACHE HIT] Restored portable Windows qBittorrent from branch qbt-install-cache."
-                }
+            if ((Test-Path $localCachePath) -and ((Get-Item $localCachePath).Length -gt 10000000)) {
+              Copy-Item -Path $localCachePath -Destination $cacheZip -Force
+              Write-Host "[CACHE HIT] Restored portable Windows qBittorrent from local parent branch cache."
+            } else {
+              git fetch origin qbittorrent-nyaasi-anilist --depth=1 2>$null
+              if ($LASTEXITCODE -eq 0) {
+                git show origin/qbittorrent-nyaasi-anilist:apps/qbittorrent-nyaasi-anilist/cache/qbt-install-cache/qbt_portable_win64.zip > $cacheZip 2>$null
+                Write-Host "[CACHE HIT] Restored portable Windows qBittorrent from parent branch qbittorrent-nyaasi-anilist."
+              }
+            }
+            if ((Test-Path $cacheZip) -and ((Get-Item $cacheZip).Length -gt 10000000)) {
+              Expand-Archive -Path $cacheZip -DestinationPath $qbtRoot -Force
+              if (Test-Path "$qbtRoot\qbittorrent.exe") {
+                $restored = $true
               }
             }
           } catch {
@@ -111,7 +119,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $cfgDir, $enginesDir | Out-Null
 
           $verMatch = Select-String -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -Pattern '^#VERSION:\s*([0-9]+\.[0-9]+)' | Select-Object -First 1
-          $pluginVer = if ($verMatch) { $verMatch.Matches[0].Groups[1].Value } else { "3.6" }
+          $pluginVer = if ($verMatch) { $verMatch.Matches[0].Groups[1].Value } else { "3.7" }
           $pluginVerUnder = $pluginVer.Replace(".", "_")
           Write-Host "[PLUGIN] Detected nyaasi.py version: $pluginVer"
 
@@ -169,7 +177,7 @@ jobs:
           }
           Get-ChildItem -Path $outDir | Format-Table Name, Length
 
-      - name: Package Archives & Push to Permanent Cache Branches + Release
+      - name: Package Archives & Update Parent Branch Cache (qbittorrent-nyaasi-anilist) + Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -177,9 +185,6 @@ jobs:
           IS_PRERELEASE: ${{ inputs.is_prerelease }}
         run: |
           $ErrorActionPreference = "Stop"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           $pluginVer = $env:PLUGIN_VERSION
           $pluginVerUnder = $env:PLUGIN_VERSION_UNDER
           $stage = "C:\branch_stage"
@@ -197,15 +202,20 @@ jobs:
 
           $mp4File = (Resolve-Path "lbbdsa_out\qbt_lbbdsa_gui_recording.mp4").Path
 
-          function Push-ArchiveBranch([string]$BranchName, [string]$ZipFile, [string]$ZipName, [string]$Note) {
-            $tmp = "C:\push_$BranchName"
-            if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-            Copy-Item -Path $ZipFile -Destination "$tmp\$ZipName" -Force
-            $sha = (Get-FileHash -Path "$tmp\$ZipName" -Algorithm SHA256).Hash.ToLower()
-            $sz = (Get-Item "$tmp\$ZipName").Length
+          # Update caches directly inside parent branch qbittorrent-nyaasi-anilist (zero redundant cache branches)
+          $parentClone = "C:\parent_qbt_branch"
+          if (Test-Path $parentClone) { Remove-Item -Recurse -Force $parentClone }
+          git clone --depth=1 --branch qbittorrent-nyaasi-anilist --single-branch "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" $parentClone
+
+          function Write-CacheEntry([string]$SubDir, [string]$ZipFile, [string]$ZipName, [string]$Note) {
+            $dst = Join-Path $parentClone "apps\qbittorrent-nyaasi-anilist\cache\$SubDir"
+            New-Item -ItemType Directory -Force -Path $dst | Out-Null
+            Copy-Item -Path $ZipFile -Destination (Join-Path $dst $ZipName) -Force
+            $sha = (Get-FileHash -Path (Join-Path $dst $ZipName) -Algorithm SHA256).Hash.ToLower()
+            $sz = (Get-Item (Join-Path $dst $ZipName)).Length
             @{
-              branch = $BranchName
+              parent_branch = "qbittorrent-nyaasi-anilist"
+              cache_dir = "apps/qbittorrent-nyaasi-anilist/cache/$SubDir"
               file = $ZipName
               size_bytes = $sz
               sha256 = $sha
@@ -213,29 +223,27 @@ jobs:
               plugin_version = $pluginVer
               updated_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
               note = $Note
-            } | ConvertTo-Json -Depth 4 | Set-Content -Path "$tmp\manifest.json" -Encoding UTF8
-
-            Push-Location $tmp
-            git init --object-format=sha256 -b $BranchName
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git remote add origin "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git"
-            git add .
-            git commit -m "Update $BranchName ($ZipName, sha256=$($sha.Substring(0,12)))"
-            git push --force origin $BranchName
-            Pop-Location
-            Write-Host "[PUSHED] Branch '$BranchName' <- $ZipName ($sz bytes, sha256=$sha)"
+            } | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $dst "manifest.json") -Encoding UTF8
           }
 
           $installSizeMB = (Get-Item $env:QBT_CACHE_ZIP).Length / 1MB
           if ($installSizeMB -lt 95) {
-            Push-ArchiveBranch "qbt-install-cache" $env:QBT_CACHE_ZIP "qbt_portable_win64.zip" "Permanent portable Windows 64-bit qBittorrent installation cache"
-          } else {
-            gh release create qbt-install-cache $env:QBT_CACHE_ZIP --prerelease --title "qBittorrent Win64 Permanent Cache" --notes "Portable Windows qBittorrent cache" --clobber
+            Write-CacheEntry "qbt-install-cache" $env:QBT_CACHE_ZIP "qbt_portable_win64.zip" "Permanent portable Windows 64-bit qBittorrent installation cache"
           }
+          Write-CacheEntry "qbt-settings-cache" $settingsZip "qbt_settings_and_cache.zip" "Archived portable qBittorrent settings, nyaasi.py v$pluginVer, and sanitized AniList title cache"
+          Write-CacheEntry "qbt-lbbdsa-logs" $logsZip "qbt_lbbdsa_logs_and_screenshots.zip" "Archived Windows VM LBBDSA programmatic JSON report, nyaasi_plugin.log, live GUI screenshots, and MP4 video recording"
 
-          Push-ArchiveBranch "qbt-settings-cache" $settingsZip "qbt_settings_and_cache.zip" "Archived portable qBittorrent settings, nyaasi.py v$pluginVer, and sanitized AniList title cache"
-          Push-ArchiveBranch "qbt-lbbdsa-logs" $logsZip "qbt_lbbdsa_logs_and_screenshots.zip" "Archived Windows VM LBBDSA programmatic JSON report, nyaasi_plugin.log, live GUI screenshots, and MP4 video recording"
+          Push-Location $parentClone
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps/qbittorrent-nyaasi-anilist/cache
+          $diffStatus = git status --porcelain
+          if ($diffStatus) {
+            git commit -m "chore(cache): refresh qbt caches & LBBDSA evidence inside qbittorrent-nyaasi-anilist (v$pluginVer) [skip ci]"
+            git push origin qbittorrent-nyaasi-anilist
+            Write-Host "[PUSHED] Updated caches directly inside parent branch qbittorrent-nyaasi-anilist."
+          }
+          Pop-Location
 
           $shaPlugin = (Get-FileHash -Path $pluginZip -Algorithm SHA256).Hash.ToLower()
           "$shaPlugin  $pluginZipName" | Set-Content -Path "$stage\SHA256SUMS.txt" -Encoding ASCII

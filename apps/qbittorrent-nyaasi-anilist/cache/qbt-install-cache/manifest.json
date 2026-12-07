@@ -1,0 +1,10 @@
+{
+  "file": "qbt_portable_win64.zip",
+  "qbt_version": "v5.3.1",
+  "plugin_version": "3.7",
+  "note": "Permanent portable Windows 64-bit qBittorrent installation cache",
+  "updated_utc": "2026-12-07T05:19:32Z",
+  "branch": "qbt-install-cache",
+  "size_bytes": 95228008,
+  "sha256": "3c9181ea6f03afe0fd09861f1c83cd12f92f441d87cd7cd8d387e8ac820fd38f"
+}

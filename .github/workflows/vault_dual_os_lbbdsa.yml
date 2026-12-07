@@ -71,7 +71,7 @@ jobs:
           retention-days: 7
 
   publish-evidence:
-    name: Archive Sanitized Dual-OS Screenshots & Videos
+    name: Archive Sanitized Dual-OS Screenshots & Videos into Parent Branch
     needs: [windows-vm-lbbdsa, linux-vm-lbbdsa]
     runs-on: ubuntu-latest
     steps:
@@ -80,18 +80,19 @@ jobs:
         with:
           path: all_evidence
 
-      - name: Push Sanitized Evidence to Orphan Branch `vault-lbbdsa-evidence`
+      - name: Commit Sanitized Evidence Directly into Parent Branch `gdrive-vault-encrypted`
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p ev_stage/windows ev_stage/linux
-          cp -v all_evidence/windows-lbbdsa-evidence/* ev_stage/windows/
-          cp -v all_evidence/linux-lbbdsa-evidence/* ev_stage/linux/
-          cd ev_stage
-          git init --object-format=sha256 -b vault-lbbdsa-evidence
+          git clone --depth=1 --branch gdrive-vault-encrypted --single-branch "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" ev_repo
+          mkdir -p ev_repo/lbbdsa_evidence/windows ev_repo/lbbdsa_evidence/linux
+          cp -v all_evidence/windows-lbbdsa-evidence/* ev_repo/lbbdsa_evidence/windows/
+          cp -v all_evidence/linux-lbbdsa-evidence/* ev_repo/lbbdsa_evidence/linux/
+          cd ev_repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .
-          git commit -m "lbbdsa: dual-OS Windows + Linux encrypted vault screenshots, videos & reports"
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          git push --force origin vault-lbbdsa-evidence
+          git add lbbdsa_evidence
+          if [ -n "$(git status --porcelain)" ]; then
+            git commit -m "lbbdsa: update dual-OS Windows + Linux encrypted vault evidence inside gdrive-vault-encrypted [skip ci]"
+            git push origin gdrive-vault-encrypted
+          fi

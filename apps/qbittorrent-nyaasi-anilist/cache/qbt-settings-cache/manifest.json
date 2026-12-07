@@ -1,0 +1,10 @@
+{
+  "file": "qbt_settings_and_cache.zip",
+  "qbt_version": "v5.3.1",
+  "plugin_version": "3.7",
+  "note": "Archived portable qBittorrent settings, nyaasi.py v3.7, and sanitized AniList title cache",
+  "updated_utc": "2026-12-07T05:19:45Z",
+  "branch": "qbt-settings-cache",
+  "size_bytes": 4761788,
+  "sha256": "88f6ffd889b35546e20aa3aef6f2c60b660d4d7940abcb47fd74f3b297abd5d0"
+}

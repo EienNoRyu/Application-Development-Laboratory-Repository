@@ -1,0 +1,10 @@
+{
+  "file": "qbt_lbbdsa_logs_and_screenshots.zip",
+  "qbt_version": "v5.3.1",
+  "plugin_version": "3.7",
+  "note": "Archived Windows VM LBBDSA programmatic JSON report, nyaasi_plugin.log, live GUI screenshots, and MP4 video recording",
+  "updated_utc": "2026-12-07T05:19:50Z",
+  "branch": "qbt-lbbdsa-logs",
+  "size_bytes": 3219093,
+  "sha256": "505093409fbe7ea8b95bc7e6914adea92884a5b8145c6242e74593e20ddd2fcc"
+}

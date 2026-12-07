@@ -152,9 +152,10 @@ try {
     }
 }
 finally {
+    $ErrorActionPreference = "Continue"
     Write-Host "[GUI] Executing strict process-tree teardown..."
-    & taskkill /F /T /IM qbittorrent.exe 2>$null | Out-Null
-    & taskkill /F /T /IM NyaasiControlCenter.exe 2>$null | Out-Null
+    if (Get-Process -Name qbittorrent -ErrorAction SilentlyContinue) { & taskkill /F /T /IM qbittorrent.exe 2>$null | Out-Null }
+    if (Get-Process -Name NyaasiControlCenter -ErrorAction SilentlyContinue) { & taskkill /F /T /IM NyaasiControlCenter.exe 2>$null | Out-Null }
     Start-Sleep -Seconds 2
     Write-Host "[GUI] All GUI processes terminated cleanly."
 

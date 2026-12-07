@@ -129,7 +129,7 @@ try {
 
         [Win32Helper]::ShowWindow($ghwnd, 3) | Out-Null
         [Win32Helper]::SetForegroundWindow($ghwnd) | Out-Null
-        Start-Sleep -Seconds 6
+        Start-Sleep -Seconds 9
         Capture-Screen (Join-Path $OutDir "07_gui_overview.png")
 
         # Click Search & Display tab in left sidebar (~x=110, y=155)

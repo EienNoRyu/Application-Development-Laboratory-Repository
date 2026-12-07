@@ -483,9 +483,9 @@ def main():
             '</tbody></table>'
         )
         nyaasi.SHOW_RESULT_INDEX = True
-        em_on, _ = _run_with_mocks("subsplease 1080p", html_map={1: sample_html})
+        em_on, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: sample_html if "&p=1" in u else "<table><tbody></tbody></table>")
         nyaasi.SHOW_RESULT_INDEX = False
-        em_off, _ = _run_with_mocks("subsplease 1080p", html_map={1: sample_html})
+        em_off, _ = _run_with_mocks("subsplease 1080p", mock_ret=lambda u: sample_html if "&p=1" in u else "<table><tbody></tbody></table>")
         n_tests["N03_toggle_on_vs_off_unit"] = {
             "passed": (
                 len(em_on) == 2 and em_on[0]["name"].startswith("[1] ") and em_on[1]["name"].startswith("[2] ")

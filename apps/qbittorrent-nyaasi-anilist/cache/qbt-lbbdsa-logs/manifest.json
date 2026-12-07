@@ -1,11 +1,11 @@
 {
-  "updated_utc": "2026-12-07T10:55:56Z",
-  "size_bytes": 2489223,
+  "updated_utc": "2026-12-07T11:01:49Z",
+  "size_bytes": 4000744,
   "note": "Archived Windows VM LBBDSA programmatic JSON report, nyaasi_plugin.log, live GUI screenshots, and MP4 video recording",
   "parent_branch": "qbittorrent-nyaasi-anilist",
   "cache_dir": "apps/qbittorrent-nyaasi-anilist/cache/qbt-lbbdsa-logs",
   "plugin_version": "4.0",
   "file": "qbt_lbbdsa_logs_and_screenshots.zip",
   "qbt_version": "v5.3.1",
-  "sha256": "11915caca78b51193c3927655a1d687e60d976a8183c3abbc130b501d0b7a849"
+  "sha256": "d4bc692e67c3c1e7faa49393f3bc917fe77e76032476bf8b27a49a57d11978a6"
 }

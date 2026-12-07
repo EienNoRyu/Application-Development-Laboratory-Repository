@@ -6,6 +6,7 @@ on:
     paths:
       - "apps/qbittorrent-nyaasi-anilist/nyaasi.py"
       - "apps/qbittorrent-nyaasi-anilist/scripts/**"
+      - "apps/qbittorrent-nyaasi-anilist/gui_host/**"
       - "apps/qbittorrent-nyaasi-anilist/test_data/**"
       - ".github/workflows/qbt_windows_lbbdsa.yml"
   workflow_dispatch:
@@ -106,6 +107,46 @@ jobs:
           "QBT_CACHE_ZIP=$cacheZip" | Out-File -FilePath $env:GITHUB_ENV -Append
           "QBT_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      - name: Build Self-Contained Native Desktop Host (NyaasiControlCenter.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cppSrc = "apps\qbittorrent-nyaasi-anilist\gui_host\NyaasiControlCenter.cpp"
+          if (-not (Test-Path $cppSrc)) {
+            Write-Host "[GUI-BUILD] No NyaasiControlCenter.cpp found; skipping native host build."
+            exit 0
+          }
+          $wvDir = "C:\wv2_sdk"
+          New-Item -ItemType Directory -Force -Path $wvDir | Out-Null
+          $nupkg = "$wvDir\webview2.zip"
+          Write-Host "[GUI-BUILD] Fetching Microsoft.Web.WebView2 static SDK from NuGet..."
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile $nupkg -UseBasicParsing
+          Expand-Archive -Path $nupkg -DestinationPath "$wvDir\pkg" -Force
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ Build Tools not found on runner." }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $outExe = (Resolve-Path "apps\qbittorrent-nyaasi-anilist").Path + "\NyaasiControlCenter.exe"
+          $incDir = "$wvDir\pkg\build\native\include"
+          $staticLib = "$wvDir\pkg\build\native\x64\WebView2LoaderStatic.lib"
+          $absSrc = (Resolve-Path $cppSrc).Path
+
+          $buildBat = "$wvDir\build_gui.bat"
+          @"
+          @echo off
+          call "$vcvars" >nul
+          cl /nologo /std:c++20 /O2 /EHsc /MT /DUNICODE /D_UNICODE /I"$incDir" "$absSrc" "$staticLib" user32.lib ole32.lib shell32.lib shlwapi.lib advapi32.lib dwmapi.lib /link /SUBSYSTEM:WINDOWS /OUT:"$outExe"
+          "@ | Set-Content -Path $buildBat -Encoding ASCII
+
+          cmd /c "$buildBat"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $outExe)) {
+            throw "Failed to compile NyaasiControlCenter.exe (exit=$LASTEXITCODE)"
+          }
+          $szKB = [math]::Round((Get-Item $outExe).Length / 1KB, 1)
+          Write-Host "[GUI-BUILD] Compiled NyaasiControlCenter.exe successfully ($szKB KB) -> $outExe"
+          "GUI_HOST_EXE=$outExe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Initialize Portable Profile & Install nyaasi.py + Sanitized Cache
         shell: pwsh
         run: |
@@ -142,6 +183,7 @@ jobs:
           Start-Sleep -Seconds 2
 
           Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -Destination "$enginesDir\nyaasi.py" -Force
+          if ($env:GUI_HOST_EXE -and (Test-Path $env:GUI_HOST_EXE)) { Copy-Item -Path $env:GUI_HOST_EXE -Destination "$enginesDir\NyaasiControlCenter.exe" -Force }
           Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\test_data\nyaasi_anilist_cache.json" -Destination "$enginesDir\nyaasi_anilist_cache.json" -Force
 
           $nova2 = "$novaDir\nova2.py"
@@ -166,7 +208,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $outDir = (Resolve-Path "lbbdsa_out").Path
-          powershell -ExecutionPolicy Bypass -File apps\qbittorrent-nyaasi-anilist\scripts\run_qbt_gui_lbbdsa.ps1 -QbtExe "$env:QBT_ROOT\qbittorrent.exe" -OutDir $outDir
+          powershell -ExecutionPolicy Bypass -File apps\qbittorrent-nyaasi-anilist\scripts\run_qbt_gui_lbbdsa.ps1 -QbtExe "$env:QBT_ROOT\qbittorrent.exe" -OutDir $outDir -GuiExe "$env:QBT_ENGINES_DIR\NyaasiControlCenter.exe"
           $logFile = Join-Path $env:QBT_ENGINES_DIR "nyaasi_plugin.log"
           if (Test-Path $logFile) {
             Copy-Item -Path $logFile -Destination (Join-Path $outDir "nyaasi_plugin.log") -Force
@@ -198,7 +240,10 @@ jobs:
 
           $pluginZipName = "nyaasi_anilist_plugin_v${pluginVerUnder}.zip"
           $pluginZip = "$stage\$pluginZipName"
-          Compress-Archive -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -DestinationPath $pluginZip -CompressionLevel Optimal -Force
+          $pkgFiles = @("apps\qbittorrent-nyaasi-anilist\nyaasi.py")
+          if ($env:GUI_HOST_EXE -and (Test-Path $env:GUI_HOST_EXE)) { $pkgFiles += $env:GUI_HOST_EXE }
+          if (Test-Path "apps\qbittorrent-nyaasi-anilist\README.md") { $pkgFiles += "apps\qbittorrent-nyaasi-anilist\README.md" }
+          Compress-Archive -Path $pkgFiles -DestinationPath $pluginZip -CompressionLevel Optimal -Force
 
           $mp4File = (Resolve-Path "lbbdsa_out\qbt_lbbdsa_gui_recording.mp4").Path
 

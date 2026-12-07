@@ -25,6 +25,7 @@
 #include <vector>
 
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
@@ -32,7 +33,7 @@
 #pragma comment(lib, "dwmapi.lib")
 
 // Minimal COM callback template (zero WIL / ATL / WRL dependency!)
-template <typename Interface, typename Fn>
+template <typename Interface, typename Arg1, typename Arg2, typename Fn>
 class SimpleCallback final : public Interface {
 public:
     explicit SimpleCallback(Fn fn) : m_ref(1), m_fn(std::move(fn)) {}
@@ -52,18 +53,17 @@ public:
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    template <typename... Args>
-    HRESULT STDMETHODCALLTYPE Invoke(Args... args) {
-        return m_fn(args...);
+    HRESULT STDMETHODCALLTYPE Invoke(Arg1 a1, Arg2 a2) override {
+        return m_fn(a1, a2);
     }
 private:
     std::atomic<ULONG> m_ref;
     Fn m_fn;
 };
 
-template <typename Interface, typename Fn>
+template <typename Interface, typename Arg1, typename Arg2, typename Fn>
 Interface* MakeCallback(Fn fn) {
-    return new SimpleCallback<Interface, Fn>(std::move(fn));
+    return new SimpleCallback<Interface, Arg1, Arg2, Fn>(std::move(fn));
 }
 
 static ICoreWebView2Controller* g_controller = nullptr;
@@ -298,7 +298,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, userDataDir.c_str(), nullptr,
-        MakeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+        MakeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
             [hwnd](HRESULT res, ICoreWebView2Environment* env) -> HRESULT {
                 if (FAILED(res) || !env) {
                     MessageBoxW(hwnd, L"Windows WebView2 Runtime is not available on this machine.\nRun 'python nyaasi.py --gui-tk' for the built-in desktop fallback.", L"Nyaa.si Control Center", MB_OK | MB_ICONWARNING);
@@ -307,7 +307,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
                 }
                 env->CreateCoreWebView2Controller(
                     hwnd,
-                    MakeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                    MakeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
                         [hwnd](HRESULT cRes, ICoreWebView2Controller* ctrl) -> HRESULT {
                             if (FAILED(cRes) || !ctrl) {
                                 DestroyWindow(hwnd);

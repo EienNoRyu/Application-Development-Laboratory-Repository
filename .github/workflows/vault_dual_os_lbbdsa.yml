@@ -14,14 +14,14 @@ jobs:
       - name: Checkout Master (SHA-256 Git)
         shell: pwsh
         run: |
-          git clone --depth 1 --branch Master "https://github.com/${{ github.repository }}.git" .
+          git clone --depth 1 --branch gdrive-vault-encrypted "https://github.com/${{ github.repository }}.git" .
 
       - name: Run Live Windows Desktop LBBDSA (Screenshots + MP4 Video)
         shell: pwsh
         env:
           VAULT_PASSWORD: ${{ secrets.VAULT_PASSWORD }}
         run: |
-          python apps/gdrive-vault-lbbdsa/run_vault_lbbdsa.py win_evidence
+          python lbbdsa_harness/run_vault_lbbdsa.py win_evidence
           Get-ChildItem win_evidence | Format-Table Name, Length
 
       - name: Upload Windows Evidence Artifact
@@ -37,7 +37,7 @@ jobs:
     steps:
       - name: Checkout Master (SHA-256 Git)
         run: |
-          git clone --depth 1 --branch Master "https://github.com/${{ github.repository }}.git" .
+          git clone --depth 1 --branch gdrive-vault-encrypted "https://github.com/${{ github.repository }}.git" .
 
       - name: Install Display, Screenshot & Video Recording Stack
         run: |
@@ -55,7 +55,7 @@ jobs:
           ffmpeg -y -f x11grab -video_size 1280x800 -framerate 10 -i :99 -c:v libx264 -pix_fmt yuv420p linux_evidence/linux_lbbdsa_recording.mp4 >/dev/null 2>&1 &
           FF_PID=$!
           sleep 1
-          DISPLAY=:99 python3 apps/gdrive-vault-lbbdsa/run_vault_lbbdsa.py linux_evidence
+          DISPLAY=:99 python3 lbbdsa_harness/run_vault_lbbdsa.py linux_evidence
           RC=$?
           kill -INT $FF_PID 2>/dev/null || true
           wait $FF_PID 2>/dev/null || true

@@ -218,10 +218,18 @@ def main():
             ("S05_deep_30d_bisect_al", "subsplease 1080p -al -f 05-11-2026 -t 01-11-2026"),
             ("S06_judas_ember_asw_no_al", "judas | ember | asw 1080p -f 06-12-2026 -t 01-11-2026"),
             ("S06_judas_ember_asw_with_al", "judas | ember | asw 1080p -al -f 06-12-2026 -t 01-11-2026"),
+            ("I14_dec6_7_with_al", "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 07-12-2026 -t 06-12-2026"),
+            ("I14_dec5_6_with_al", "erai-raws | subsplease | toonshub | varyg 1080p -al -batch -f 06-12-2026 -t 05-12-2026"),
+            ("I14_dec5_6_no_al", "erai-raws | subsplease | toonshub | varyg 1080p -batch -f 06-12-2026 -t 05-12-2026"),
         ]
         by_key = {}
-        for key, q in live_queries:
+        for idx_q, (key, q) in enumerate(live_queries):
+            if idx_q > 0:
+                time.sleep(2.0)
             res = run_nova2_query(nova2_path, engines_dir, q)
+            if "Too Many Requests" in (res.get("stderr") or ""):
+                time.sleep(10.0)
+                res = run_nova2_query(nova2_path, engines_dir, q)
             res["key"] = key
             report["live_stress_searches"].append({
                 "key": key, "query": q, "returncode": res["returncode"],
@@ -238,6 +246,7 @@ def main():
             ("S02_batch", "S02_batch_no_al", "S02_batch_with_al"),
             ("S04_today", "S04_today_no_al", "S04_bare_al_default"),
             ("S06_judas_ember_asw", "S06_judas_ember_asw_no_al", "S06_judas_ember_asw_with_al"),
+            ("I14_dec5_6", "I14_dec5_6_no_al", "I14_dec5_6_with_al"),
         ]
         for pname, k_off, k_on in pairs:
             s_off = {n for n in by_key[k_off]["names"] if not n.startswith("!!! [NYAASI ") and not n.startswith("!!! [ACTION REQUIRED")}

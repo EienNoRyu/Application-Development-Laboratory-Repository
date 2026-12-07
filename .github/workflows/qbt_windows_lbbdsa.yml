@@ -20,6 +20,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: qbt-windows-lbbdsa
+  cancel-in-progress: false
+
 jobs:
   windows-qbt-lbbdsa:
     runs-on: windows-latest

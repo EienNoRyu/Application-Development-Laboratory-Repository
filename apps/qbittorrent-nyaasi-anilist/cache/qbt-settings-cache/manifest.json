@@ -1,11 +1,11 @@
 {
-  "parent_branch": "qbittorrent-nyaasi-anilist",
   "cache_dir": "apps/qbittorrent-nyaasi-anilist/cache/qbt-settings-cache",
-  "size_bytes": 4963357,
-  "note": "Archived portable qBittorrent settings, nyaasi.py v4.0, and sanitized AniList title cache",
-  "sha256": "5e3234473a2cd0c53cd27fa416cf5734910b190b339f8300de3149067a22d122",
-  "updated_utc": "2026-12-07T11:22:23Z",
   "qbt_version": "v5.3.1",
+  "note": "Archived portable qBittorrent settings, nyaasi.py v4.1, and sanitized AniList title cache",
+  "parent_branch": "qbittorrent-nyaasi-anilist",
+  "size_bytes": 5102251,
+  "sha256": "45daef1aeec8f9b343fd3dbd30124dec94f4b8f9654ad28dbb0866aed40c3d7d",
   "file": "qbt_settings_and_cache.zip",
-  "plugin_version": "4.0"
+  "plugin_version": "4.1",
+  "updated_utc": "2026-12-08T03:22:30Z"
 }

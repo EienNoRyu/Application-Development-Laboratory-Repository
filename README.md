@@ -10,11 +10,10 @@ A centralized, general-purpose **Application Development Laboratory** for protot
 
 ## Strictly Isolated Per-Project Branches
 
-Every project lives exclusively on its own dedicated branch (zero cross-project files mixed on `Master` or across project branches):
+Every public laboratory project lives exclusively on its own dedicated branch (zero cross-project files mixed on `Master` or across project branches):
 
 | Project | Dedicated Branch | Contents | Latest Verification |
 |---|---|---|---|
-| **qBittorrent Nyaa.si + AniList Plugin (`nyaasi.py` v3.7)** | [`qbittorrent-nyaasi-anilist`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/qbittorrent-nyaasi-anilist) | `apps/qbittorrent-nyaasi-anilist/` (`nyaasi.py`, LBBDSA scripts, sanitized test data, portable qBittorrent caches & logs) | [Release v3.7-lbbdsa-verified](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/tag/v3.7-lbbdsa-verified) |
-| **Encrypted Google Drive Vault (`GDrive_Vault_v3_0_Encrypted.7z`)** | [`gdrive-vault-encrypted`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/gdrive-vault-encrypted) | `consolidated/`, `split/`, `lbbdsa_harness/`, `lbbdsa_evidence/` (Windows + Linux screenshots & MP4) | Dual-OS AES-256 Verified |
+| **qBittorrent Nyaa.si + AniList Plugin (`nyaasi.py` v4.1 + `NyaasiControlCenter.exe`)** | [`qbittorrent-nyaasi-anilist`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/qbittorrent-nyaasi-anilist) | `apps/qbittorrent-nyaasi-anilist/` (`nyaasi.py`, native Win32 WebView2 Control Center, LBBDSA scripts, sanitized test data) | [Release v4.1-lbbdsa-verified](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/tag/v4.1-lbbdsa-verified) |
 
 > **Note:** `Master` holds only the shared repository hub (`README.md`, `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, Issue/PR templates, and GitHub Actions workflow dispatchers).

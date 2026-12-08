@@ -367,10 +367,14 @@ def main():
     orig_load = nyaasi._load_anilist_titles_for_search
     eng = nyaasi.nyaasi()
 
+    orig_load_cfg = getattr(nyaasi, "_load_external_config", None)
+
     def _run_with_mocks(query_str, mock_ret=None, mock_load=None):
         emitted = []
         fetch_calls = []
         nyaasi.prettyPrinter = lambda item: emitted.append(dict(item))
+        if orig_load_cfg is not None:
+            nyaasi._load_external_config = lambda *a, **kw: {}
         if mock_ret is not None:
             def _wrapped_ret(u_arg):
                 fetch_calls.append(u_arg)
@@ -389,6 +393,8 @@ def main():
             nyaasi.prettyPrinter = orig_pp
             nyaasi.retrieve_url = orig_ret
             nyaasi._load_anilist_titles_for_search = orig_load
+            if orig_load_cfg is not None:
+                nyaasi._load_external_config = orig_load_cfg
         return emitted, fetch_calls
 
     # A01: Missing AniList auth/cache -> 0 network fetches + big alarm
@@ -588,7 +594,7 @@ def main():
                 and not is_auto_selected_row(em_as_on[1]["name"], badge, bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False)))
                 and len(em_as_noidx) == 2
                 and is_auto_selected_row(em_as_noidx[0]["name"], badge, bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False)))
-                and em_as_noidx[0]["name"].endswith(badge + " [SubsPlease] Hotel Inhumans S2 - 10 (1080p).mkv")
+                and strip_display_prefix(em_as_noidx[0]["name"]) == "[SubsPlease] Hotel Inhumans S2 - 10 (1080p).mkv" and extract_seq_index(em_as_noidx[0]["name"]) is None
                 and not is_auto_selected_row(em_as_noidx[1]["name"], badge, bool(getattr(nyaasi, "PIN_SELECTED_TO_TOP", False)))
             ),
             "auto_on_idx_on": [r["name"] for r in em_as_on],
@@ -996,6 +1002,33 @@ def main():
             and m_yz_th["id"] == 182578 and m_yz_th["status"] == "CURRENT"
         ),
         "erai_s2_part2": m_yz_p2, "toonshub_s2": m_yz_th,
+    }
+
+    # v4.1 Live Windows nova2.py sequel badge verification (requires live user config + synced cache)
+    live_seq_ok = True
+    live_seq_rows = []
+    live_seq_bad = []
+    if nova2_path and os.path.isfile(nova2_path) and "I14_dec5_6_no_al" in by_key:
+        seq_patterns = (
+            "ao no hako season 2",
+            "blue box s02",
+            "hotel inhumans season 2",
+            "hotel inhumans s2",
+            "hotel inhumans s02",
+            "yozakura-san chi no daisakusen 2nd season part 2",
+        )
+        for row in by_key["I14_dec5_6_no_al"]["names"]:
+            rl = row.lower()
+            if any(pat in rl for pat in seq_patterns):
+                live_seq_rows.append(row)
+                if "✅" in row or "[Ep 25/25]" in row or "[Ep 13/13]" in row or "[Ep 27/27]" in row:
+                    live_seq_bad.append(row)
+        live_seq_ok = (len(live_seq_rows) > 0 and len(live_seq_bad) == 0)
+    v40_tests["V41_LIVE_sequel_rows_never_hijacked_by_s1_completed"] = {
+        "passed": live_seq_ok,
+        "checked_rows": len(live_seq_rows),
+        "hijacked_rows": live_seq_bad,
+        "sample_rows": live_seq_rows[:6],
     }
 
     all_v40_ok = all(v["passed"] for v in v40_tests.values())

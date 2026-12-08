@@ -973,7 +973,7 @@ def main():
     _, _, m_an_s1 = sm.match_full_info("[SubsPlease] Ao no Hako - 15 (1080p) [12345678].mkv")
     v40_tests["V41_SEQ01_ao_no_hako_s2_vs_s1"] = {
         "passed": bool(
-            m_an_s2["id"] == 189123 and m_an_s2["status"] == "CURRENT" and m_an_s2["progress"] == 3 and m_an_s2["episodes"] == 12
+            m_an_s2["id"] == 189123 and m_an_s2["status"] == "CURRENT" and m_an_s2["progress"] == 3 and m_an_s2["episodes"] == 12 and m_an_s2["torrent_ep"] == 9
             and m_an_th["id"] == 189123 and m_an_th["status"] == "CURRENT" and m_an_th["progress"] == 3
             and m_an_s1["id"] == 170942 and m_an_s1["status"] == "COMPLETED" and m_an_s1["progress"] == 25
         ),
@@ -986,7 +986,7 @@ def main():
     _, _, m_hi_s1 = sm.match_full_info("[SubsPlease] Hotel Inhumans - 05 (1080p) [12345678].mkv")
     v40_tests["V41_SEQ02_hotel_inhumans_s2_vs_s1"] = {
         "passed": bool(
-            m_hi_er["id"] == 199426 and m_hi_er["status"] == "CURRENT" and m_hi_er["progress"] == 1 and m_hi_er["episodes"] == 13
+            m_hi_er["id"] == 199426 and m_hi_er["status"] == "CURRENT" and m_hi_er["progress"] == 1 and m_hi_er["episodes"] == 13 and m_hi_er["torrent_ep"] == 10
             and m_hi_sp["id"] == 199426 and m_hi_sp["status"] == "CURRENT"
             and m_hi_th["id"] == 199426 and m_hi_th["status"] == "CURRENT"
             and m_hi_s1["id"] == 184034 and m_hi_s1["status"] == "COMPLETED"
@@ -998,7 +998,7 @@ def main():
     _, _, m_yz_th = sm.match_full_info("[ToonsHub] Mission Yozakura Family S02E21 1080p DSNP WEB-DL AAC2.0 H.264 (Yozakura-san Chi no Daisakusen, Multi-Subs)")
     v40_tests["V41_SEQ03_yozakura_s2_part2_vs_s1"] = {
         "passed": bool(
-            m_yz_p2["id"] == 213657 and m_yz_p2["status"] == "CURRENT"
+            m_yz_p2["id"] == 213657 and m_yz_p2["status"] == "CURRENT" and m_yz_p2["torrent_ep"] == 9 and nyaasi._extract_episode_number_from_torrent("[Judas] Ao no Hako (Season 1) [01-25] [Batch]") is None
             and m_yz_th["id"] == 182578 and m_yz_th["status"] == "CURRENT"
         ),
         "erai_s2_part2": m_yz_p2, "toonshub_s2": m_yz_th,

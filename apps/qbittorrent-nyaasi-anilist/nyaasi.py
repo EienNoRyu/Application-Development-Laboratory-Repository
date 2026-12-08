@@ -1862,9 +1862,15 @@ _EP_NUM_PATTERNS = (
 _BATCH_RANGE_RE = re.compile(r'\b(?:batch|\d{1,3}\s*(?:-|~)\s*\d{1,3}|complete\s+series)\b', re.IGNORECASE)
 
 
+_SEASON_PART_NUM_STRIP_RE = re.compile(r'\b(?:season|part|cour)\s+\d{1,2}\b', re.IGNORECASE)
+
+
 def _extract_episode_number_from_torrent(torrent_name):
     """Extract integer episode number from a single-episode torrent name, or None for batches/movies."""
-    if not torrent_name or _BATCH_RANGE_RE.search(str(torrent_name)):
+    if not torrent_name:
+        return None
+    s_batch_chk = _SEASON_PART_NUM_STRIP_RE.sub(" ", str(torrent_name))
+    if _BATCH_RANGE_RE.search(s_batch_chk):
         return None
     s = _CRC_BRACKET_RE.sub(" ", _FILE_EXT_RE.sub("", str(torrent_name)))
     for pat in _EP_NUM_PATTERNS:

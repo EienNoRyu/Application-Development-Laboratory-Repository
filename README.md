@@ -4,7 +4,7 @@
 ![Runners](https://img.shields.io/badge/CI%2FCD-Windows%20%26%20Linux%20VMs-0078d4?style=for-the-badge)
 ![Methodology](https://img.shields.io/badge/audit-LBBDSA%20(Programmatic%20%2B%20Visual)-2ea44f?style=for-the-badge)
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=for-the-badge)
-![qBittorrent LBBDSA](https://img.shields.io/github/actions/workflow/status/EienNoRyu/Application-Development-Laboratory-Repository/qbt_windows_lbbdsa.yml?branch=Master&label=qBittorrent%20VM%20LBBDSA&style=for-the-badge)
+![qBittorrent LBBDSA](https://img.shields.io/github/actions/workflow/status/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/qbt_windows_lbbdsa.yml?branch=Master&label=qBittorrent%20VM%20LBBDSA&style=for-the-badge)
 
 A centralized, general-purpose **Application Development Laboratory** for prototyping, testing, and verifying tools, plugins, scripts, and applications in development that do not belong to a standalone single-purpose repository — powered by automated **Windows & Linux VM CI/CD** and **LBBDSA** (Loop-Based Biphasic Dual-System Audit).
 

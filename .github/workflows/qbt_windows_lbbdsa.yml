@@ -162,7 +162,7 @@ jobs:
       - name: Initialize Portable Profile & Ephemeral Encrypted AniList Vault Hydration
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRIVATE_VAULT_PAT: ${{ secrets.PRIVATE_VAULT_PAT }}
           NYAASI_VAULT_PASSWORD: ${{ secrets.NYAASI_VAULT_PASSWORD }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -201,11 +201,11 @@ jobs:
           if ($env:GUI_HOST_EXE -and (Test-Path $env:GUI_HOST_EXE)) { Copy-Item -Path $env:GUI_HOST_EXE -Destination "$enginesDir\NyaasiControlCenter.exe" -Force }
 
           $vaultHydrated = $false
-          if ($env:NYAASI_VAULT_PASSWORD -and $env:NYAASI_VAULT_PASSWORD.Trim() -ne "") {
+          if ($env:PRIVATE_VAULT_PAT -and $env:PRIVATE_VAULT_PAT.Trim() -ne "" -and $env:NYAASI_VAULT_PASSWORD -and $env:NYAASI_VAULT_PASSWORD.Trim() -ne "") {
             $vaultTmp = "C:\vault_tmp"
             if (Test-Path $vaultTmp) { Remove-Item -Recurse -Force $vaultTmp }
             Write-Host "[VAULT] Cloning isolated encrypted vault branch qbittorrent-nyaasi-vault-encrypted..."
-            git clone --depth=1 --branch qbittorrent-nyaasi-vault-encrypted --single-branch "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" $vaultTmp
+            git clone --depth=1 --branch qbittorrent-nyaasi-vault-encrypted --single-branch "https://x-access-token:$($env:PRIVATE_VAULT_PAT)@github.com/ShinraBanshouNoRyuushin/Private-Control-Repository.git" $vaultTmp
             $vaultArc = Join-Path $vaultTmp "nyaasi_anilist_vault_encrypted.7z"
             if (Test-Path $vaultArc) {
               & 7z x -y "-p$($env:NYAASI_VAULT_PASSWORD)" "-o$enginesDir" $vaultArc | Out-Null

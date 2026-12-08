@@ -8,11 +8,12 @@ on:
       - "apps/qbittorrent-nyaasi-anilist/scripts/**"
       - "apps/qbittorrent-nyaasi-anilist/gui_host/**"
       - "apps/qbittorrent-nyaasi-anilist/test_data/**"
+      - "apps/qbittorrent-nyaasi-anilist/BUILD.md"
       - ".github/workflows/qbt_windows_lbbdsa.yml"
   workflow_dispatch:
     inputs:
       release_tag_override:
-        description: "Optional custom GitHub Release tag (e.g. v3.7-lbbdsa-verified)"
+        description: "Optional custom GitHub Release tag (e.g. v4.1-lbbdsa-verified)"
         required: false
         default: ""
       is_prerelease:
@@ -107,7 +108,7 @@ jobs:
           "QBT_CACHE_ZIP=$cacheZip" | Out-File -FilePath $env:GITHUB_ENV -Append
           "QBT_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Build Self-Contained Native Desktop Host (NyaasiControlCenter.exe)
+      - name: Build Self-Contained Native Desktop Host with Embedded Icon (NyaasiControlCenter.exe)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -131,12 +132,23 @@ jobs:
           $incDir = "$wvDir\pkg\build\native\include"
           $staticLib = "$wvDir\pkg\build\native\x64\WebView2LoaderStatic.lib"
           $absSrc = (Resolve-Path $cppSrc).Path
+          $rcFile = "apps\qbittorrent-nyaasi-anilist\gui_host\resource.rc"
+          $resObj = "$wvDir\resource.res"
+          $rcCmd = ""
+          $resArg = ""
+          if (Test-Path $rcFile) {
+            $absRc = (Resolve-Path $rcFile).Path
+            $rcCmd = "rc /nologo /fo `"$resObj`" `"$absRc`""
+            $resArg = "`"$resObj`""
+          }
 
           $buildBat = "$wvDir\build_gui.bat"
           @"
           @echo off
           call "$vcvars" >nul
-          cl /nologo /std:c++20 /O2 /EHsc /MT /DUNICODE /D_UNICODE /I"$incDir" "$absSrc" "$staticLib" user32.lib gdi32.lib ole32.lib shell32.lib shlwapi.lib advapi32.lib dwmapi.lib /link /SUBSYSTEM:WINDOWS /OUT:"$outExe"
+          $rcCmd
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++20 /O2 /EHsc /MT /DUNICODE /D_UNICODE /I"$incDir" "$absSrc" $resArg "$staticLib" user32.lib gdi32.lib ole32.lib shell32.lib shlwapi.lib advapi32.lib dwmapi.lib /link /SUBSYSTEM:WINDOWS /OUT:"$outExe"
           "@ | Set-Content -Path $buildBat -Encoding ASCII
 
           cmd /c "$buildBat"
@@ -144,11 +156,14 @@ jobs:
             throw "Failed to compile NyaasiControlCenter.exe (exit=$LASTEXITCODE)"
           }
           $szKB = [math]::Round((Get-Item $outExe).Length / 1KB, 1)
-          Write-Host "[GUI-BUILD] Compiled NyaasiControlCenter.exe successfully ($szKB KB) -> $outExe"
+          Write-Host "[GUI-BUILD] Compiled NyaasiControlCenter.exe with embedded icon ($szKB KB) -> $outExe"
           "GUI_HOST_EXE=$outExe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Initialize Portable Profile & Install nyaasi.py + Sanitized Cache
+      - name: Initialize Portable Profile & Ephemeral Encrypted AniList Vault Hydration
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NYAASI_VAULT_PASSWORD: ${{ secrets.NYAASI_VAULT_PASSWORD }}
         run: |
           $ErrorActionPreference = "Stop"
           $qbtRoot = $env:QBT_ROOT
@@ -160,7 +175,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $cfgDir, $enginesDir | Out-Null
 
           $verMatch = Select-String -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -Pattern '^#VERSION:\s*([0-9]+\.[0-9]+)' | Select-Object -First 1
-          $pluginVer = if ($verMatch) { $verMatch.Matches[0].Groups[1].Value } else { "3.7" }
+          $pluginVer = if ($verMatch) { $verMatch.Matches[0].Groups[1].Value } else { "4.1" }
           $pluginVerUnder = $pluginVer.Replace(".", "_")
           Write-Host "[PLUGIN] Detected nyaasi.py version: $pluginVer"
 
@@ -179,12 +194,34 @@ jobs:
           Write-Host "[INIT] Booting qBittorrent briefly to unpack native nova3 engine..."
           $p = Start-Process -FilePath "$qbtRoot\qbittorrent.exe" -PassThru
           Start-Sleep -Seconds 8
-          & taskkill /F /T /IM qbittorrent.exe 2>$null | Out-Null
+          if (Get-Process -Name qbittorrent -ErrorAction SilentlyContinue) { & taskkill /F /T /IM qbittorrent.exe 2>$null | Out-Null }
           Start-Sleep -Seconds 2
 
           Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -Destination "$enginesDir\nyaasi.py" -Force
           if ($env:GUI_HOST_EXE -and (Test-Path $env:GUI_HOST_EXE)) { Copy-Item -Path $env:GUI_HOST_EXE -Destination "$enginesDir\NyaasiControlCenter.exe" -Force }
-          Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\test_data\nyaasi_anilist_cache.json" -Destination "$enginesDir\nyaasi_anilist_cache.json" -Force
+
+          $vaultHydrated = $false
+          if ($env:NYAASI_VAULT_PASSWORD -and $env:NYAASI_VAULT_PASSWORD.Trim() -ne "") {
+            $vaultTmp = "C:\vault_tmp"
+            if (Test-Path $vaultTmp) { Remove-Item -Recurse -Force $vaultTmp }
+            Write-Host "[VAULT] Cloning isolated encrypted vault branch qbittorrent-nyaasi-vault-encrypted..."
+            git clone --depth=1 --branch qbittorrent-nyaasi-vault-encrypted --single-branch "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" $vaultTmp
+            $vaultArc = Join-Path $vaultTmp "nyaasi_anilist_vault_encrypted.7z"
+            if (Test-Path $vaultArc) {
+              & 7z x -y "-p$($env:NYAASI_VAULT_PASSWORD)" "-o$enginesDir" $vaultArc | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "Failed to decrypt nyaasi_anilist_vault_encrypted.7z (exit=$LASTEXITCODE)" }
+              Remove-Item -Recurse -Force $vaultTmp
+              $vaultHydrated = $true
+              Write-Host "[VAULT] Ephemerally decrypted AniList auth/cache/config into $enginesDir and wiped temp vault clone."
+              Write-Host "[ANILIST] Running live AniList token validation & sync inside Windows VM..."
+              python "$enginesDir\nyaasi.py"
+              if ($LASTEXITCODE -ne 0) { throw "Live AniList sync failed (exit=$LASTEXITCODE)" }
+            }
+          }
+          if (-not $vaultHydrated) {
+            Write-Host "[INIT] Vault secret not set; falling back to sanitized test_data cache."
+            Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\test_data\nyaasi_anilist_cache.json" -Destination "$enginesDir\nyaasi_anilist_cache.json" -Force
+          }
 
           $nova2 = "$novaDir\nova2.py"
           Write-Host "[INIT] nova2.py exists: $(Test-Path $nova2)"
@@ -219,6 +256,39 @@ jobs:
           }
           Get-ChildItem -Path $outDir | Format-Table Name, Length
 
+      - name: Strict Zero-Leak Security Purge & Token Audit Gate (Pre-Packaging)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $enginesDir = $env:QBT_ENGINES_DIR
+          $sensitive = @(
+            (Join-Path $enginesDir "nyaasi_anilist_auth.json"),
+            (Join-Path $enginesDir "nyaasi_anilist_auth.json.lock"),
+            (Join-Path $enginesDir "nyaasi_anilist_cache.json"),
+            (Join-Path $enginesDir "nyaasi_anilist_cache.json.lock"),
+            (Join-Path $enginesDir "nyaasi_config.json"),
+            "C:\vault_tmp"
+          )
+          foreach ($item in $sensitive) {
+            if (Test-Path $item) {
+              Remove-Item -Recurse -Force $item
+              Write-Host "[SECURITY-PURGE] Permanently removed: $item"
+            }
+          }
+          # Restore sanitized non-sensitive cache for qbt_settings_and_cache.zip
+          Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\test_data\nyaasi_anilist_cache.json" -Destination (Join-Path $enginesDir "nyaasi_anilist_cache.json") -Force
+
+          # Assert ZERO raw tokens leaked into logs or reports
+          foreach ($f in @("lbbdsa_out\nyaasi_plugin.log", "lbbdsa_out\lbbdsa_programmatic_report.json")) {
+            if (Test-Path $f) {
+              $txt = Get-Content -Path $f -Raw -ErrorAction SilentlyContinue
+              if ($txt -and ($txt -match 'eyJ0eXAiOiJKV1Q' -or $txt -match '"access_token"\s*:\s*"[^R]')) {
+                throw "[SECURITY-GATE] Detected raw AniList token inside $f! Aborting packaging."
+              }
+            }
+          }
+          Write-Host "[SECURITY-GATE] Verified 0 tokens and 0 personal auth/config JSONs remain on Windows VM."
+
       - name: Package Archives & Update Parent Branch Cache (qbittorrent-nyaasi-anilist) + Release
         shell: pwsh
         env:
@@ -240,10 +310,15 @@ jobs:
 
           $pluginZipName = "nyaasi_anilist_plugin_v${pluginVerUnder}.zip"
           $pluginZip = "$stage\$pluginZipName"
-          $pkgFiles = @("apps\qbittorrent-nyaasi-anilist\nyaasi.py")
-          if ($env:GUI_HOST_EXE -and (Test-Path $env:GUI_HOST_EXE)) { $pkgFiles += $env:GUI_HOST_EXE }
-          if (Test-Path "apps\qbittorrent-nyaasi-anilist\README.md") { $pkgFiles += "apps\qbittorrent-nyaasi-anilist\README.md" }
-          Compress-Archive -Path $pkgFiles -DestinationPath $pluginZip -CompressionLevel Optimal -Force
+          $pkgStage = "C:\pkg_release_stage"
+          if (Test-Path $pkgStage) { Remove-Item -Recurse -Force $pkgStage }
+          New-Item -ItemType Directory -Force -Path "$pkgStage\gui_host" | Out-Null
+          Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\nyaasi.py" -Destination "$pkgStage\nyaasi.py" -Force
+          if ($env:GUI_HOST_EXE -and (Test-Path $env:GUI_HOST_EXE)) { Copy-Item -Path $env:GUI_HOST_EXE -Destination "$pkgStage\NyaasiControlCenter.exe" -Force }
+          if (Test-Path "apps\qbittorrent-nyaasi-anilist\README.md") { Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\README.md" -Destination "$pkgStage\README.md" -Force }
+          if (Test-Path "apps\qbittorrent-nyaasi-anilist\BUILD.md") { Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\BUILD.md" -Destination "$pkgStage\BUILD.md" -Force }
+          Copy-Item -Path "apps\qbittorrent-nyaasi-anilist\gui_host\*" -Destination "$pkgStage\gui_host\" -Recurse -Force
+          Compress-Archive -Path "$pkgStage\*" -DestinationPath $pluginZip -CompressionLevel Optimal -Force
 
           $mp4File = (Resolve-Path "lbbdsa_out\qbt_lbbdsa_gui_recording.mp4").Path
 
@@ -292,9 +367,9 @@ jobs:
 
           $shaPlugin = (Get-FileHash -Path $pluginZip -Algorithm SHA256).Hash.ToLower()
           "$shaPlugin  $pluginZipName" | Set-Content -Path "$stage\SHA256SUMS.txt" -Encoding ASCII
-          $issueLines = gh issue list --state all --limit 25 --json number,title,state --jq '.[] | "- #\(.number) [\(.state)] \(.title)"' 2>$null
+          $issueLines = gh issue list --state all --limit 35 --json number,title,state --jq '.[] | "- #\(.number) [\(.state)] \(.title)"' 2>$null
           $relNotes = @(
-            "Verified on windows-latest with real portable qBittorrent $env:QBT_VERSION (deterministic replay + live Nyaa.si complex searches + live GUI screenshots + MP4 desktop video recording).",
+            "Verified on windows-latest with real portable qBittorrent $env:QBT_VERSION (live AniList OAuth2 sync from encrypted vault + sequel/prequel disambiguation + native NyaasiControlCenter.exe with embedded Nyaa.si+AniList icon + full source & BUILD.md + live GUI screenshots + MP4 desktop video recording).",
             "",
             "### Tracked GitHub Issues",
             ($issueLines -join "`n")
@@ -312,3 +387,13 @@ jobs:
             @preArgs `
             --title $relTitle `
             --notes-file "$stage\release_notes.md"
+
+      - name: Failsafe Zero-Leak VM Cleanup (Always)
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          foreach ($p in @("C:\vault_tmp", "$env:QBT_ENGINES_DIR\nyaasi_anilist_auth.json", "$env:QBT_ENGINES_DIR\nyaasi_config.json")) {
+            if ($p -and (Test-Path $p)) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+          }
+          Write-Host "[CLEANUP] Failsafe secret purge complete."

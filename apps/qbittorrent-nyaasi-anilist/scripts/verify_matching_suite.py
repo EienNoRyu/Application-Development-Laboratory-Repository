@@ -14,14 +14,17 @@ import urllib.parse
 import re
 
 _BOLD_TO_ASCII = str.maketrans("𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗", "0123456789")
+_BADGE_ALT = r'(?:\[\u2605\]|🌟|⭐|★|✅|📌|⏸️|⏸|🔁|❌)'
 _DISPLAY_PREFIX_RE = re.compile(
-    r'^(?:#\s+(?:\[([0-9𝟎-𝟗]+)\]\s+)?(?:\[\u2605\]|🌟|⭐|★)\s+|'
-    r'(?:(?:\[\u2605\]|🌟|⭐|★)\s+)?\[([0-9𝟎-𝟗]+)\]\s+|'
-    r'(?:\[\u2605\]|🌟|⭐|★)\s+)'
+    r'^(?:#\s+(?:\[([0-9𝟎-𝟗]+)\]\s+)?' + _BADGE_ALT + r'\s+|'
+    r'(?:' + _BADGE_ALT + r'\s+)?\[([0-9𝟎-𝟗]+)\]\s+|'
+    + _BADGE_ALT + r'\s+)'
 )
+_PROGRESS_SUFFIX_RE = re.compile(r'\s+\[Ep\s+\d+/[^\]]+\]$')
 
 def strip_display_prefix(name):
-    return _DISPLAY_PREFIX_RE.sub('', name or '', count=1)
+    s = _DISPLAY_PREFIX_RE.sub('', name or '', count=1)
+    return _PROGRESS_SUFFIX_RE.sub('', s)
 
 def extract_seq_index(name):
     m = _DISPLAY_PREFIX_RE.match(name or '')
@@ -32,9 +35,10 @@ def extract_seq_index(name):
 
 def is_auto_selected_row(name, badge, pin_top=True):
     s = name or ''
+    badges = (badge, '🌟', '✅', '📌', '⏸️', '🔁', '❌', '⭐', '★')
     if pin_top:
-        return s.startswith('# ') and ((badge + ' ') in s[:24])
-    return s.startswith(badge + ' ')
+        return s.startswith('# ') and any((b + ' ') in s[:28] for b in badges if b)
+    return any(s.startswith(b + ' ') for b in badges if b)
 
 def run_nova2_query(nova2_path, engines_dir, query, timeout_sec=180):
     """Run a real live search through qBittorrent's native nova2.py engine."""
@@ -755,6 +759,7 @@ def main():
             rs_ok = (nyaasi.PARALLEL_FETCHES == orig_par and not os.path.exists(cfg_p))
         finally:
             nyaasi._reset_external_config(cfg_p)
+            nyaasi._load_external_config()
         v40_tests["V40_D1_external_config_override_and_reset"] = {
             "passed": bool(ov_ok and rs_ok and len(nyaasi.CONFIG_SCHEMA) >= 50),
             "schema_count": len(nyaasi.CONFIG_SCHEMA),
@@ -842,7 +847,7 @@ def main():
     doc_rep = nyaasi.run_doctor()
     tst_rep = nyaasi.run_title_test("[SubsPlease] Hotel Inhumans S2 - 10 (1080p) [7B9C4C61].mkv")
     v40_tests["V40_D6_cli_doctor_and_title_test"] = {
-        "passed": bool(doc_rep.get("version") == "4.0" and len(doc_rep.get("checks") or []) >= 5 and tst_rep.get("detected_episode") == 10 and tst_rep.get("release_group") == "SubsPlease"),
+        "passed": bool(doc_rep.get("version") == "4.1" and len(doc_rep.get("checks") or []) >= 5 and tst_rep.get("detected_episode") == 10 and tst_rep.get("release_group") == "SubsPlease"),
         "doctor_overall": doc_rep.get("overall"),
         "test_matched": tst_rep.get("matched"),
     }
@@ -886,15 +891,15 @@ def main():
             log_res = _authed("/api/logs?level=ALL&tail=50")
             tst_res = _authed("/api/test", {"title": "[SubsPlease] Hotel Inhumans S2 - 10 (1080p) [7B9C4C61].mkv"})
             gui_api_ok = bool(
-                "Nyaa.si AniList Control Center v4.0" in html_body
+                "Nyaa.si AniList Control Center v4.1" in html_body
                 and unauth_403
                 and len(cfg_res.get("schema") or []) >= 50
-                and doc_res.get("version") == "4.0"
+                and doc_res.get("version") == "4.1"
                 and "entries" in log_res
                 and tst_res.get("detected_episode") == 10
             )
             gui_api_info = {
-                "html_loaded": "Nyaa.si AniList Control Center v4.0" in html_body,
+                "html_loaded": "Nyaa.si AniList Control Center v4.1" in html_body,
                 "unauth_403_enforced": unauth_403,
                 "schema_fields": len(cfg_res.get("schema") or []),
                 "doctor_overall": doc_res.get("overall"),
@@ -907,6 +912,91 @@ def main():
         except Exception:
             srv_proc.kill()
     v40_tests["V40_D7_gui_server_rest_api_and_centralized_logs"] = {"passed": gui_api_ok, "details": gui_api_info}
+
+
+    # v4.1 (Issue #29): Sequel/Prequel Status & Progress Disambiguation (Season + Part + CURRENT priority)
+    seq_cache = {
+        "anime": [
+            {
+                "id": 170942, "status": "COMPLETED", "progress": 25, "episodes": 25,
+                "romaji": "Ao no Hako", "english": "Blue Box",
+                "native": "アオのハコ", "userPreferred": "Ao no Hako",
+                "synonyms": [], "relations": [],
+            },
+            {
+                "id": 189123, "status": "CURRENT", "progress": 3, "episodes": 12,
+                "romaji": "Ao no Hako Season 2", "english": "Blue Box Season 2",
+                "native": "アオのハコ 第2期", "userPreferred": "Ao no Hako Season 2",
+                "synonyms": [], "relations": [{"type": "PREQUEL", "id": 170942}],
+            },
+            {
+                "id": 184034, "status": "COMPLETED", "progress": 13, "episodes": 13,
+                "romaji": "Hotel Inhumans", "english": "Hotel Inhumans",
+                "native": "ホテル・インヒューマンズ", "userPreferred": "Hotel Inhumans",
+                "synonyms": [], "relations": [],
+            },
+            {
+                "id": 199426, "status": "CURRENT", "progress": 1, "episodes": 13,
+                "romaji": "Hotel Inhumans 2nd Season", "english": "Hotel Inhumans Season 2",
+                "native": "ホテル・インヒューマンズ 第2期", "userPreferred": "Hotel Inhumans 2nd Season",
+                "synonyms": ["Hotel Inhumans S2"], "relations": [{"type": "PREQUEL", "id": 184034}],
+            },
+            {
+                "id": 158898, "status": "COMPLETED", "progress": 27, "episodes": 27,
+                "romaji": "Yozakura-san Chi no Daisakusen", "english": "Mission: Yozakura Family",
+                "native": "夜桜さんちの大作戦", "userPreferred": "Yozakura-san Chi no Daisakusen",
+                "synonyms": [], "relations": [],
+            },
+            {
+                "id": 182578, "status": "CURRENT", "progress": 1, "episodes": 12,
+                "romaji": "Yozakura-san Chi no Daisakusen 2nd Season", "english": "Mission: Yozakura Family Season 2",
+                "native": "夜桜さんちの大作戦 第2期", "userPreferred": "Yozakura-san Chi no Daisakusen 2nd Season",
+                "synonyms": [], "relations": [{"type": "PREQUEL", "id": 158898}],
+            },
+            {
+                "id": 213657, "status": "CURRENT", "progress": 0, "episodes": None,
+                "romaji": "Yozakura-san Chi no Daisakusen 2nd Season Part 2", "english": None,
+                "native": None, "userPreferred": "Yozakura-san Chi no Daisakusen 2nd Season Part 2",
+                "synonyms": [], "relations": [{"type": "PREQUEL", "id": 182578}],
+            },
+        ],
+    }
+    sm = nyaasi.AniListTitleMatcher(seq_cache)
+    _, _, m_an_s2 = sm.match_full_info("[Erai-raws] Ao no Hako Season 2 - 09 [1080p NF WEB-DL AVC EAC3][MultiSub][69ACF036]")
+    _, _, m_an_th = sm.match_full_info("[ToonsHub] Blue Box S02E09 1080p AMZN WEB-DL DUAL DDP2.0 H.264 (Ao no Hako, Dual-Audio, Multi-Subs)")
+    _, _, m_an_s1 = sm.match_full_info("[SubsPlease] Ao no Hako - 15 (1080p) [12345678].mkv")
+    v40_tests["V41_SEQ01_ao_no_hako_s2_vs_s1"] = {
+        "passed": bool(
+            m_an_s2["id"] == 189123 and m_an_s2["status"] == "CURRENT" and m_an_s2["progress"] == 3 and m_an_s2["episodes"] == 12
+            and m_an_th["id"] == 189123 and m_an_th["status"] == "CURRENT" and m_an_th["progress"] == 3
+            and m_an_s1["id"] == 170942 and m_an_s1["status"] == "COMPLETED" and m_an_s1["progress"] == 25
+        ),
+        "erai_s2": m_an_s2, "toonshub_s2": m_an_th, "s1_preserved": m_an_s1,
+    }
+
+    _, _, m_hi_er = sm.match_full_info("[Erai-raws] Hotel Inhumans Season 2 - 10 [1080p CR WEB-DL AVC AAC][MultiSub][A9FACE09]")
+    _, _, m_hi_sp = sm.match_full_info("[SubsPlease] Hotel Inhumans S2 - 10 (1080p) [7B9C4C61].mkv")
+    _, _, m_hi_th = sm.match_full_info("[ToonsHub] HOTEL INHUMANS S02E10 1080p CR WEB-DL AAC2.0 H.264 (Multi-Subs)")
+    _, _, m_hi_s1 = sm.match_full_info("[SubsPlease] Hotel Inhumans - 05 (1080p) [12345678].mkv")
+    v40_tests["V41_SEQ02_hotel_inhumans_s2_vs_s1"] = {
+        "passed": bool(
+            m_hi_er["id"] == 199426 and m_hi_er["status"] == "CURRENT" and m_hi_er["progress"] == 1 and m_hi_er["episodes"] == 13
+            and m_hi_sp["id"] == 199426 and m_hi_sp["status"] == "CURRENT"
+            and m_hi_th["id"] == 199426 and m_hi_th["status"] == "CURRENT"
+            and m_hi_s1["id"] == 184034 and m_hi_s1["status"] == "COMPLETED"
+        ),
+        "erai_s2": m_hi_er, "subsplease_s2": m_hi_sp, "toonshub_s2": m_hi_th, "s1_preserved": m_hi_s1,
+    }
+
+    _, _, m_yz_p2 = sm.match_full_info("[Erai-raws] Yozakura-san Chi no Daisakusen 2nd Season Part 2 - 09 [1080p DSNP WEB-DL AVC AAC][MultiSub][08A0FF28]")
+    _, _, m_yz_th = sm.match_full_info("[ToonsHub] Mission Yozakura Family S02E21 1080p DSNP WEB-DL AAC2.0 H.264 (Yozakura-san Chi no Daisakusen, Multi-Subs)")
+    v40_tests["V41_SEQ03_yozakura_s2_part2_vs_s1"] = {
+        "passed": bool(
+            m_yz_p2["id"] == 213657 and m_yz_p2["status"] == "CURRENT"
+            and m_yz_th["id"] == 182578 and m_yz_th["status"] == "CURRENT"
+        ),
+        "erai_s2_part2": m_yz_p2, "toonshub_s2": m_yz_th,
+    }
 
     all_v40_ok = all(v["passed"] for v in v40_tests.values())
     report["v40_all_domains_and_gui_tests"] = {"passed": all_v40_ok, "cases": v40_tests}

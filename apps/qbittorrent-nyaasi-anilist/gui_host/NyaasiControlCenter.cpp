@@ -1,5 +1,5 @@
 // NyaasiControlCenter.cpp — Self-Contained Native Win32 + OS WebView2 Desktop Host
-// Opens the Nyaa.si AniList Control Center v4.0 in a native dark Windows desktop window
+// Opens the Nyaa.si AniList Control Center v4.1 in a native dark Windows desktop window
 // with ZERO external web browser, ZERO URL bar, ZERO browser tabs, and automatic
 // Win32 Job Object child-process cleanup.
 //
@@ -10,6 +10,7 @@
 //      /link /SUBSYSTEM:WINDOWS /OUT:NyaasiControlCenter.exe
 
 #define WIN32_LEAN_AND_MEAN
+#define IDI_APPICON 101
 #include <windows.h>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -245,7 +246,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         MessageBoxW(
             nullptr,
             L"Could not locate nyaasi.py beside NyaasiControlCenter.exe or in qBittorrent's nova3\\engines folder.\n\nPlace NyaasiControlCenter.exe next to nyaasi.py and try again.",
-            L"Nyaa.si AniList Control Center v4.0",
+            L"Nyaa.si AniList Control Center v4.1",
             MB_OK | MB_ICONERROR
         );
         CoUninitialize();
@@ -255,7 +256,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     std::wstring token = RandomHexToken(16);
     std::wstring err;
     if (!LaunchBackendServer(scriptPath, token, g_targetUrl, err)) {
-        MessageBoxW(nullptr, err.c_str(), L"Nyaa.si AniList Control Center v4.0", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, err.c_str(), L"Nyaa.si AniList Control Center v4.1", MB_OK | MB_ICONERROR);
         if (g_job) CloseHandle(g_job);
         if (g_pyProc) CloseHandle(g_pyProc);
         CoUninitialize();
@@ -267,6 +268,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
+    HICON hIconBig = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    HICON hIconSmall = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    wc.hIcon = hIconBig;
+    wc.hIconSm = hIconSmall;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = CreateSolidBrush(RGB(11, 17, 27));
     wc.lpszClassName = clsName;
@@ -279,10 +284,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     int posY = (scrH > winH) ? (scrH - winH) / 2 : 20;
 
     HWND hwnd = CreateWindowExW(
-        0, clsName, L"Nyaa.si AniList Control Center v4.0",
+        0, clsName, L"Nyaa.si AniList Control Center v4.1",
         WS_OVERLAPPEDWINDOW, posX, posY, winW, winH,
         nullptr, nullptr, hInst, nullptr
     );
+
+    // Bind custom Nyaa.si + AniList icon to window titlebar, taskbar, and Alt+Tab
+    if (hIconBig) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hIconBig));
+    if (hIconSmall) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hIconSmall));
 
     // Native Windows 10/11 dark titlebar
     BOOL darkMode = TRUE;

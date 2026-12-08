@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 4.0
+#VERSION: 4.1
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -573,7 +573,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/4.0"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/4.1"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -1800,6 +1800,32 @@ _GENERIC_SYNONYM_STOPWORDS = frozenset({
 _FRAGMENT_SYNONYM_RE = re.compile(r'^\d+\s*(?:&|\+|and)\s*', re.IGNORECASE)
 
 
+_STATUS_PRIORITY = {
+    "CURRENT": 6,
+    "REPEATING": 5,
+    "PLANNING": 4,
+    "PAUSED": 3,
+    "COMPLETED": 2,
+    "DROPPED": 1,
+    "ALIAS": 0,
+}
+_PART_NUM_RE = re.compile(r'\b(?:part|cour)\s+(\d{1,2})\b', re.IGNORECASE)
+
+
+def _extract_part_number_from_text(text):
+    """Return explicit Part/Cour integer (e.g. 2) from a title or torrent name, or None."""
+    if not text:
+        return None
+    m = _PART_NUM_RE.search(str(text))
+    if m:
+        try:
+            n = int(m.group(1))
+            return n if n >= 1 else None
+        except ValueError:
+            return None
+    return None
+
+
 def _extract_season_number_from_torrent(torrent_name):
     """Return explicit season integer (e.g. 2, 3, 6) from torrent_name, or None if unnumbered/S01."""
     if not torrent_name:
@@ -1816,6 +1842,11 @@ def _extract_season_number_from_torrent(torrent_name):
     m_snum = re.search(r'\bseason\s+(\d{1,2})\b', s, re.IGNORECASE)
     if m_snum:
         return int(m_snum.group(1))
+    m_s = re.search(r'\bS0?(\d{1,2})(?:\s*[-\(\[\.]|\s|$)', s, re.IGNORECASE)
+    if m_s:
+        n = int(m_s.group(1))
+        if 1 <= n <= 20:
+            return n
     core_head, _, _, _ = _extract_torrent_surfaces(torrent_name)
     m_rom = re.search(r'\s+(ii|iii|iv|v)$', core_head)
     if m_rom:
@@ -2009,6 +2040,12 @@ class AniListTitleMatcher(object):
                         entry_seasons.add(sn)
                 if not entry_seasons:
                     entry_seasons.add(1)
+                entry_part = None
+                for t in official:
+                    pn = _extract_part_number_from_text(_normalize_title_text(t))
+                    if pn is not None:
+                        entry_part = pn
+                        break
                 structured_entries.append({
                     "id": entry.get("id"),
                     "status": entry.get("status") or "",
@@ -2017,6 +2054,7 @@ class AniListTitleMatcher(object):
                     "relations": entry.get("relations") or [],
                     "titles": entry_titles,
                     "seasons": entry_seasons,
+                    "part": entry_part,
                 })
         elif isinstance(titles_or_cache, dict) and isinstance(titles_or_cache.get("all_titles"), list):
             for t in titles_or_cache["all_titles"]:
@@ -2065,6 +2103,7 @@ class AniListTitleMatcher(object):
         self._fuzzy_romaji_map = {}
         self._fuzzy_cjk = []
         self._variant_meta = {}
+        self._variant_entries = {}
 
         def _merge_seasons(store, key, seasons):
             if key not in store:
@@ -2086,6 +2125,9 @@ class AniListTitleMatcher(object):
 
         for ent in structured_entries:
             ent_seasons = ent["seasons"]
+            ent_part = ent.get("part")
+            ent_id_int = int(ent["id"]) if isinstance(ent.get("id"), int) else 0
+            ent_rank = (_STATUS_PRIORITY.get(ent.get("status") or "", 0), ent_part or 0, ent_id_int)
             meta_tag = ""
             if ent["id"] is not None:
                 meta_tag = "id={0}, {1}".format(ent["id"], ent["status"]) if ent["status"] else "id={0}".format(ent["id"])
@@ -2096,8 +2138,10 @@ class AniListTitleMatcher(object):
                         continue
                     v_season = _extract_season_number_from_title(variant)
                     eff_seasons = ent_seasons if v_season is None else ({v_season} if ent_seasons is not None else None)
-                    if variant not in self._variant_meta and meta_tag:
-                        self._variant_meta[variant] = meta_tag
+                    if meta_tag:
+                        if variant not in self._variant_meta:
+                            self._variant_meta[variant] = meta_tag
+                        self._variant_entries.setdefault(variant, []).append((eff_seasons, ent_part, ent_rank, meta_tag))
 
                     if _has_cjk(variant):
                         if len(variant) <= 1:
@@ -2147,8 +2191,10 @@ class AniListTitleMatcher(object):
                     if prefix_entry_count.get(pre, 0) > 1:
                         continue
                     _merge_seasons(self._prefix_exact, pre, ent_seasons)
-                    if pre not in self._variant_meta and meta_tag:
-                        self._variant_meta[pre] = meta_tag
+                    if meta_tag:
+                        if pre not in self._variant_meta:
+                            self._variant_meta[pre] = meta_tag
+                        self._variant_entries.setdefault(pre, []).append((ent_seasons, ent_part, ent_rank, meta_tag))
                     if not _has_cjk(pre):
                         pcompact = pre.replace(" ", "")
                         if len(pcompact) >= 5 and pcompact not in self._prefix_compact:
@@ -2158,8 +2204,14 @@ class AniListTitleMatcher(object):
                             if prc and len(prc) >= 4 and prc not in self._prefix_romaji_exact:
                                 self._prefix_romaji_exact[prc] = (pre, None if ent_seasons is None else set(ent_seasons))
 
-        self._latin_terms_list = [(" " + v + " ", v, s) for v, s in self._latin_terms.items()]
-        self._cjk_terms_list = list(self._cjk_terms.items())
+        self._latin_terms_list = sorted(
+            [(" " + v + " ", v, s) for v, s in self._latin_terms.items()],
+            key=lambda x: (-len(x[1]), x[1]),
+        )
+        self._cjk_terms_list = sorted(
+            list(self._cjk_terms.items()),
+            key=lambda x: (-len(x[0]), x[0]),
+        )
         self._entry_meta_by_id = {
             str(ent["id"]): {
                 "id": ent["id"],
@@ -2190,8 +2242,37 @@ class AniListTitleMatcher(object):
             return True
         return torrent_season in allowed_seasons
 
-    def _format_label(self, term, tag=""):
-        meta = self._variant_meta.get(term, "")
+    def _format_label(self, term, tag="", torrent_season=None, torrent_part=None):
+        entries = self._variant_entries.get(term)
+        if entries:
+            best_key = None
+            best_meta = ""
+            for eff_seasons, ent_part, ent_rank, mtag in entries:
+                if torrent_season is not None:
+                    if eff_seasons is not None and torrent_season in eff_seasons:
+                        s_score = 2
+                    elif eff_seasons is None:
+                        s_score = 0
+                    else:
+                        s_score = -1
+                else:
+                    if eff_seasons is not None and 1 in eff_seasons:
+                        s_score = 2
+                    elif eff_seasons is None:
+                        s_score = 0
+                    else:
+                        s_score = 1
+                if torrent_part is not None:
+                    p_score = 2 if ent_part == torrent_part else (0 if ent_part is None else -1)
+                else:
+                    p_score = 2 if ent_part is None else 0
+                cand_key = (s_score, p_score, ent_rank)
+                if best_key is None or cand_key > best_key:
+                    best_key = cand_key
+                    best_meta = mtag
+            meta = best_meta
+        else:
+            meta = self._variant_meta.get(term, "")
         label = "{0} [{1}]".format(term, tag) if tag else term
         return "{0} ({1})".format(label, meta) if meta else label
 
@@ -2270,34 +2351,35 @@ class AniListTitleMatcher(object):
                     return 0.0, ""
 
         torrent_season = _extract_season_number_from_torrent(torrent_name)
+        torrent_part = _extract_part_number_from_text(torrent_name)
         core_pad = " " + core_norm + " "
         full_pad = " " + full_norm + " "
 
         # 1. Exact 100% fast-path checks (season-aligned)
         for term, seasons in self._cjk_terms_list:
             if (term in core_norm or term in full_norm) and self._season_compatible(torrent_season, seasons):
-                return 100.0, self._format_label(term)
+                return 100.0, self._format_label(term, torrent_season=torrent_season, torrent_part=torrent_part)
         if core_head_norm in self._cjk_short and self._season_compatible(torrent_season, self._cjk_short[core_head_norm]):
-            return 100.0, self._format_label(core_head_norm)
+            return 100.0, self._format_label(core_head_norm, torrent_season=torrent_season, torrent_part=torrent_part)
         for padded, variant, seasons in self._latin_terms_list:
             if (padded in core_pad or padded in full_pad) and self._season_compatible(torrent_season, seasons):
-                return 100.0, self._format_label(variant)
+                return 100.0, self._format_label(variant, torrent_season=torrent_season, torrent_part=torrent_part)
         for seg in segments:
             if seg in self._latin_short and self._season_compatible(torrent_season, self._latin_short[seg]):
-                return 100.0, self._format_label(seg, "exact-word")
+                return 100.0, self._format_label(seg, "exact-word", torrent_season=torrent_season, torrent_part=torrent_part)
         for seg in segments:
             if seg in self._prefix_exact and self._season_compatible(torrent_season, self._prefix_exact[seg]):
-                return 100.0, self._format_label(seg, "prefix")
+                return 100.0, self._format_label(seg, "prefix", torrent_season=torrent_season, torrent_part=torrent_part)
         for seg in segments:
             seg_compact = seg.replace(" ", "")
             if seg_compact in self._latin_compact:
                 var, seasons = self._latin_compact[seg_compact]
                 if self._season_compatible(torrent_season, seasons):
-                    return 100.0, self._format_label(var, "compact")
+                    return 100.0, self._format_label(var, "compact", torrent_season=torrent_season, torrent_part=torrent_part)
             if seg_compact in self._prefix_compact:
                 pre, seasons = self._prefix_compact[seg_compact]
                 if self._season_compatible(torrent_season, seasons):
-                    return 100.0, self._format_label(pre, "prefix")
+                    return 100.0, self._format_label(pre, "prefix", torrent_season=torrent_season, torrent_part=torrent_part)
 
         if self.threshold_pct >= 100.0:
             return 0.0, ""
@@ -2312,11 +2394,11 @@ class AniListTitleMatcher(object):
                 if rseg in self._fuzzy_romaji_map:
                     orig_var = self._fuzzy_romaji_map[rseg]
                     if self._season_compatible(torrent_season, (self._latin_terms.get(orig_var) if orig_var in self._latin_terms else self._latin_short.get(orig_var))):
-                        return 100.0, self._format_label(orig_var, "romaji")
+                        return 100.0, self._format_label(orig_var, "romaji", torrent_season=torrent_season, torrent_part=torrent_part)
                 if rseg in self._prefix_romaji_exact:
                     pre, seasons = self._prefix_romaji_exact[rseg]
                     if self._season_compatible(torrent_season, seasons):
-                        return 100.0, self._format_label(pre, "prefix-romaji")
+                        return 100.0, self._format_label(pre, "prefix-romaji", torrent_season=torrent_season, torrent_part=torrent_part)
             for rseg in romaji_segments:
                 if not rseg:
                     continue
@@ -2327,7 +2409,7 @@ class AniListTitleMatcher(object):
                     pct = _fuzzy_similarity_pct(rvar, rseg, self.min_ratio)
                     if pct > best_pct:
                         best_pct = pct
-                        best_term = self._format_label(orig_var, "fuzzy-romaji")
+                        best_term = self._format_label(orig_var, "fuzzy-romaji", torrent_season=torrent_season, torrent_part=torrent_part)
                         if best_pct >= self.threshold_pct:
                             return best_pct, best_term
 
@@ -2342,7 +2424,7 @@ class AniListTitleMatcher(object):
                     pct = _fuzzy_similarity_pct(cvar, seg, self.min_ratio)
                     if pct > best_pct:
                         best_pct = pct
-                        best_term = self._format_label(cvar, "fuzzy-cjk")
+                        best_term = self._format_label(cvar, "fuzzy-cjk", torrent_season=torrent_season, torrent_part=torrent_part)
                         if best_pct >= self.threshold_pct:
                             return best_pct, best_term
             else:
@@ -2352,7 +2434,7 @@ class AniListTitleMatcher(object):
                     pct = _fuzzy_similarity_pct(lvar, seg, self.min_ratio)
                     if pct > best_pct:
                         best_pct = pct
-                        best_term = self._format_label(lvar, "fuzzy")
+                        best_term = self._format_label(lvar, "fuzzy", torrent_season=torrent_season, torrent_part=torrent_part)
                         if best_pct >= self.threshold_pct:
                             return best_pct, best_term
 
@@ -3725,7 +3807,7 @@ class nyaasi(object):
 #  SELF-CONTAINED CONTROL CENTER GUI + CENTRALIZED LOG VIEWER
 # ============================================================================
 
-_CONTROL_CENTER_HTML_GZ_B64 = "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"
+_CONTROL_CENTER_HTML_GZ_B64 = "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"
 _LOG_LINE_RE = re.compile(r'^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d{3})\s+\[([A-Z]+)\]\s+(.*)$')
 
 
@@ -3839,7 +3921,7 @@ def run_doctor():
     })
 
     overall = "PASS" if all(c["status"] == "PASS" for c in checks) else ("FAIL" if any(c["status"] == "FAIL" for c in checks) else "WARN")
-    return {"overall": overall, "version": "4.0", "checks": checks}
+    return {"overall": overall, "version": "4.1", "checks": checks}
 
 
 def run_title_test(torrent_title):
@@ -3933,7 +4015,7 @@ def run_gui_server(port=0, token=""):
                         "fetched_at": cache.get("fetched_at", 0),
                     }
                 self._send_json({
-                    "version": "4.0",
+                    "version": "4.1",
                     "python": sys.version.split()[0],
                     "config_filename": ANILIST_CONFIG_FILENAME,
                     "override_count": len(_ACTIVE_CONFIG_OVERRIDES),
@@ -4066,7 +4148,7 @@ def run_gui_tk():
     from tkinter import ttk, messagebox
     _load_external_config()
     root = tk.Tk()
-    root.title("Nyaa.si AniList Control Center v4.0 (Fallback Desktop GUI)")
+    root.title("Nyaa.si AniList Control Center v4.1 (Fallback Desktop GUI)")
     root.geometry("920x660")
     root.configure(bg="#0b111b")
 

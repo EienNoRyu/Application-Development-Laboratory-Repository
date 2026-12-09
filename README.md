@@ -1,3 +1,9 @@
+<div align="center">
+
+<img src="docs/assets/hero-banner.svg" alt="Application Development Laboratory Banner" width="100%"/>
+
+</div>
+
 # Application-Development-Laboratory-Repository
 
 [![Scope](https://img.shields.io/badge/SCOPE-MULTI--APP%20DEV%20%26%20TESTING%20LAB-6366f1?style=for-the-badge)](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository)

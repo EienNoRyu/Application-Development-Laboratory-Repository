@@ -1,17 +1,25 @@
-# Application-Development-Laboratory-Repository — Archived Older Versions (`old-versions`)
-Discrete source-code snapshots of previous versions (binaries and secrets stripped). The latest active source code lives on the default branch.
+# `Application-Development-Laboratory-Repository` — Archived Versions & Live Interactive Diff Index
 
-| Version Folder | Source Files |
-|---|---|
-| `nyaasi-v2.9/` | 1 |
-| `nyaasi-v3.0/` | 1 |
-| `nyaasi-v3.1/` | 1 |
-| `nyaasi-v3.2/` | 1 |
-| `nyaasi-v3.3/` | 1 |
-| `nyaasi-v3.4/` | 1 |
-| `nyaasi-v3.5/` | 1 |
-| `nyaasi-v3.6/` | 5 |
-| `nyaasi-v3.7/` | 1 |
-| `nyaasi-v3.8/` | 1 |
-| `nyaasi-v3.9/` | 1 |
-| `nyaasi-v4.0/` | 2 |
+This orphan branch (`old-versions`) stores clean, source-only snapshots of every prior version in discrete `<version>/` folders, while [`qbittorrent-nyaasi-anilist`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/qbittorrent-nyaasi-anilist) projects **only the latest version** (`nyaasi-v4.1`).
+
+Every archived version is also anchored chronologically on [`version-timeline`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/version-timeline) via `history/<version>` tags (ending at `history/latest`), enabling **1-click native GitHub side-by-side diffs** both step-by-step and against the latest release.
+
+## Version Comparison Matrix (`12` Archived Versions -> `nyaasi-v4.1`)
+
+| Version | Browse Source | Diff vs. Previous | Diff vs. Latest | Delta vs. Latest |
+| :--- | :--- | :--- | :--- | :--- |
+| `nyaasi-v2.9` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v2.9) | — *(baseline)* | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v2.9..history/latest) | `16` files (`+5076` / `-240`) |
+| `nyaasi-v3.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.0) | [vs `nyaasi-v2.9`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v2.9..history/nyaasi-v3.0) (`1`f, `+179`/`-65`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.0..history/latest) | `16` files (`+4916` / `-194`) |
+| `nyaasi-v3.1` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.1) | [vs `nyaasi-v3.0`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.0..history/nyaasi-v3.1) (`1`f, `+142`/`-54`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.1..history/latest) | `16` files (`+4851` / `-217`) |
+| `nyaasi-v3.2` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.2) | [vs `nyaasi-v3.1`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.1..history/nyaasi-v3.2) (`1`f, `+2412`/`-2185`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.2..history/latest) | `16` files (`+6819` / `-2412`) |
+| `nyaasi-v3.3` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.3) | [vs `nyaasi-v3.2`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.2..history/nyaasi-v3.3) (`1`f, `+14`/`-6`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.3..history/latest) | `16` files (`+6819` / `-2420`) |
+| `nyaasi-v3.4` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.4) | [vs `nyaasi-v3.3`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.3..history/nyaasi-v3.4) (`1`f, `+19`/`-4`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.4..history/latest) | `16` files (`+6819` / `-2435`) |
+| `nyaasi-v3.5` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.5) | [vs `nyaasi-v3.4`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.4..history/nyaasi-v3.5) (`1`f, `+312`/`-38`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.5..history/latest) | `16` files (`+6819` / `-2709`) |
+| `nyaasi-v3.6` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.6) | [vs `nyaasi-v3.5`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.5..history/nyaasi-v3.6) (`5`f, `+4171`/`-2709`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.6..history/latest) | `15` files (`+2785` / `-137`) |
+| `nyaasi-v3.7` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.7) | [vs `nyaasi-v3.6`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.6..history/nyaasi-v3.7) (`5`f, `+2755`/`-4171`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.7..history/latest) | `16` files (`+6819` / `-2755`) |
+| `nyaasi-v3.8` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.8) | [vs `nyaasi-v3.7`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.7..history/nyaasi-v3.8) (`1`f, `+114`/`-7`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.8..history/latest) | `16` files (`+6819` / `-2862`) |
+| `nyaasi-v3.9` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v3.9) | [vs `nyaasi-v3.8`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.8..history/nyaasi-v3.9) (`1`f, `+26`/`-14`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.9..history/latest) | `16` files (`+6819` / `-2874`) |
+| `nyaasi-v4.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/nyaasi-v4.0) | [vs `nyaasi-v3.9`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v3.9..history/nyaasi-v4.0) (`2`f, `+1322`/`-42`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/compare/history/nyaasi-v4.0..history/latest) | `16` files (`+6819` / `-4154`) |
+
+---
+*Managed automatically under the Control Division Hybrid Version-Timeline Standard (`old-versions` + `version-timeline` + `history/<ver>` tags).*

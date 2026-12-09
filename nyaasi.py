@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 2.9
+#VERSION: 3.0
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -21,10 +21,10 @@
 #   <query> -f 29-09-2026                         a single day only
 #   ISO dates (2026-09-29) work too, and -f / -t may be given in either order.
 #
-# USAGE (AniList "Currently Watching" & "Completed" filter):
+# USAGE (AniList "Currently Watching", "Completed" & "Plan to Watch" filter):
 #   1. Run `python nyaasi.py` once to authorize your AniList account automatically
 #      and sync all titles of your configured AniList categories (default:
-#      "Currently Watching" + "Completed Watching").
+#      "Currently Watching" + "Completed Watching" + "Plan to Watch").
 #   2. Pass `-al` anywhere in the qBittorrent search box to show ONLY torrents
 #      matching your AniList anime titles:
 #        -al
@@ -59,14 +59,30 @@ NYAA_CATEGORY = "1_2"
 # Query used when the search box contains only -f / -t date tokens (or only -al)
 DEFAULT_QUERY = "erai-raws | subsplease | toonshub | varyg 1080p"
 
-# Detailed per-row log written to nyaasi_plugin.log. Set to False for faster searches
-# (a one-line timing summary per search is still logged).
-TRACE_LOGGING = False
+# --- Logging & Diagnostics Settings ---
+
+# Logging verbosity written to nyaasi_plugin.log (default: "TRACE").
+# Available levels (from most verbose to silent):
+#   "TRACE"    (5)  = Everything: per-HTML-tag/cell parser trace + DEBUG + INFO + WARNING + ERROR + CRITICAL
+#   "DEBUG"    (10) = Detailed diagnostics WITHOUT raw HTML parser noise: query/date parsing, AniList cache
+#                     hit/miss & per-chunk GraphQL latency, matcher build time, per-page Nyaa.si HTTP latency,
+#                     seek/bisect steps, and per-torrent AniList match/skip scores
+#   "INFO"     (20) = Concise lifecycle summaries only (AniList refresh summary + 1-line search timing summary)
+#   "WARNING"  (30) = Recoverable issues only (HTTP 429 rate-limits, retries, cache fallback, invalid date tokens)
+#   "ERROR"    (40) = Non-fatal errors (failed API calls, parser/emission failures)
+#   "CRITICAL" (50) = Fatal errors only
+#   "OFF"           = Disable file logging completely
+LOG_LEVEL = "TRACE"
+
+# Rotating log file size limit (bytes) and backup file count for nyaasi_plugin.log
+LOG_MAX_BYTES = 10 * 1024 * 1024
+LOG_BACKUP_COUNT = 3
 
 # --- AniList Categories & Title Matching Settings ---
 
 # AniList anime list categories to extract and match when `-al` is passed.
-# Default includes BOTH "Currently Watching" (CURRENT) and "Completed Watching" (COMPLETED).
+# Default includes "Currently Watching" (CURRENT), "Completed Watching" (COMPLETED),
+# and "Plan to Watch" (PLANNING).
 # Valid AniList MediaListStatus values:
 #   "CURRENT"   = Currently Watching
 #   "COMPLETED" = Completed Watching
@@ -74,7 +90,7 @@ TRACE_LOGGING = False
 #   "PAUSED"    = Paused
 #   "PLANNING"  = Plan to Watch
 #   "DROPPED"   = Dropped
-ANILIST_STATUSES = ("CURRENT", "COMPLETED")
+ANILIST_STATUSES = ("CURRENT", "COMPLETED", "PLANNING")
 
 # Minimum title similarity percentage (0 to 100) required for a Nyaa.si torrent
 # to match an AniList title when `-al` is passed.
@@ -138,42 +154,79 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-# Initialize Centralized Logging Engine with a custom TRACE level
+# Initialize Centralized Multi-Level Logging Engine (TRACE, DEBUG, INFO, WARNING, ERROR, CRITICAL, OFF)
 TRACE_LEVEL_NUM = 5
+OFF_LEVEL_NUM = logging.CRITICAL + 10
 logging.addLevelName(TRACE_LEVEL_NUM, "TRACE")
+logging.addLevelName(OFF_LEVEL_NUM, "OFF")
+
+_LOG_LEVEL_MAP = {
+    "TRACE": TRACE_LEVEL_NUM,
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARN": logging.WARNING,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+    "FATAL": logging.CRITICAL,
+    "OFF": OFF_LEVEL_NUM,
+    "NONE": OFF_LEVEL_NUM,
+}
+
+
+def resolve_log_level(level_spec):
+    """Resolve a level name ('TRACE', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL', 'OFF') or int."""
+    if isinstance(level_spec, bool):
+        return TRACE_LEVEL_NUM if level_spec else logging.INFO
+    if isinstance(level_spec, int):
+        return level_spec
+    key = str(level_spec or "TRACE").strip().upper()
+    return _LOG_LEVEL_MAP.get(key, TRACE_LEVEL_NUM)
+
 
 def logger_trace(self, message, *args, **kws):
     if self.isEnabledFor(TRACE_LEVEL_NUM):
         self._log(TRACE_LEVEL_NUM, message, args, **kws)
 
+
 logging.Logger.trace = logger_trace
 
 logger = logging.getLogger("nyaasi_plugin")
-logger.setLevel(TRACE_LEVEL_NUM if TRACE_LOGGING else logging.INFO)
+logger.propagate = False
 
-if not logger.handlers:
-    try:
-        # Resolve path safely within the qBittorrent execution container environment
-        log_dir = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else os.getcwd()
-        log_file = os.path.join(log_dir, 'nyaasi_plugin.log')
-        handler = logging.handlers.RotatingFileHandler(
-            log_file, maxBytes=10 * 1024 * 1024, backupCount=3, encoding='utf-8'
-        )
+
+def configure_logging(level_spec=None):
+    """Configure the plugin logger level and ensure a single rotating file handler is attached."""
+    target_level = resolve_log_level(LOG_LEVEL if level_spec is None else level_spec)
+    logger.setLevel(target_level)
+    if target_level >= OFF_LEVEL_NUM:
+        logger.disabled = True
+        return target_level
+    logger.disabled = False
+
+    if not logger.handlers:
+        max_bytes = max(1024 * 1024, int(LOG_MAX_BYTES))
+        backup_count = max(0, int(LOG_BACKUP_COUNT))
         formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s')
-        handler.setFormatter(formatter)
-        logger.addHandler(handler)
-    except Exception:
-        # Resilient fallback to User Home space if plugin direct folder is read-only
-        try:
-            log_file = os.path.join(os.path.expanduser('~'), 'nyaasi_plugin.log')
-            handler = logging.handlers.RotatingFileHandler(
-                log_file, maxBytes=10 * 1024 * 1024, backupCount=3, encoding='utf-8'
-            )
-            formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s')
-            handler.setFormatter(formatter)
-            logger.addHandler(handler)
-        except Exception:
-            pass
+        candidate_dirs = []
+        if '__file__' in globals():
+            candidate_dirs.append(os.path.dirname(os.path.abspath(__file__)))
+        candidate_dirs.append(os.path.expanduser('~'))
+        for log_dir in candidate_dirs:
+            try:
+                log_file = os.path.join(log_dir, 'nyaasi_plugin.log')
+                handler = logging.handlers.RotatingFileHandler(
+                    log_file, maxBytes=max_bytes, backupCount=backup_count, encoding='utf-8'
+                )
+                handler.setFormatter(formatter)
+                logger.addHandler(handler)
+                break
+            except Exception:
+                continue
+    return target_level
+
+
+configure_logging(LOG_LEVEL)
 
 try:
     from HTMLParser import HTMLParser
@@ -196,7 +249,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/2.9"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.0"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -271,7 +324,7 @@ def _normalize_anilist_statuses(statuses=None):
         if s in valid_set and s not in seen:
             seen.add(s)
             cleaned.append(s)
-    return tuple(cleaned) if cleaned else ("CURRENT", "COMPLETED")
+    return tuple(cleaned) if cleaned else ("CURRENT", "COMPLETED", "PLANNING")
 
 
 def _format_statuses_label(statuses):
@@ -383,12 +436,16 @@ def _anilist_graphql(query, variables=None, access_token=None, timeout=ANILIST_A
             headers=headers,
             method="POST",
         )
+        t_req = time.time()
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
+            elapsed = time.time() - t_req
+            logger.debug("AniList GraphQL POST succeeded in %.2fs (attempt %d/3, %d bytes).", elapsed, attempt, len(raw))
             parsed = json.loads(raw)
             if parsed.get("errors"):
                 msgs = [str(e.get("message", e)) for e in parsed["errors"]]
+                logger.error("AniList GraphQL returned errors: %s", "; ".join(msgs))
                 raise AniListAPIError("AniList GraphQL error: " + "; ".join(msgs))
             return parsed.get("data") or {}
         except urllib.error.HTTPError as exc:
@@ -409,8 +466,11 @@ def _anilist_graphql(query, variables=None, access_token=None, timeout=ANILIST_A
             raise AniListAPIError("AniList HTTP {0}: {1}".format(exc.code, err_body or exc.reason))
         except urllib.error.URLError as exc:
             if attempt < 3:
-                time.sleep(1.0 * attempt)
+                wait_s = 1.0 * attempt
+                logger.warning("AniList network error (%s); retrying in %.1fs (attempt %d/3).", exc.reason, wait_s, attempt)
+                time.sleep(wait_s)
                 continue
+            logger.error("AniList network error after 3 attempts: %s", exc.reason)
             raise AniListAPIError("AniList network error: {0}".format(exc.reason))
         except Exception as exc:
             if isinstance(exc, AniListAPIError):
@@ -471,7 +531,7 @@ def _collect_media_titles(media):
 
 
 def fetch_anilist_anime_lists(access_token, user_id=None, username=None, statuses=None, timeout=ANILIST_API_TIMEOUT):
-    """Extract all anime across the configured AniList categories (default: CURRENT + COMPLETED) and all API titles."""
+    """Extract all anime across the configured AniList categories (default: CURRENT + COMPLETED + PLANNING) and all API titles."""
     allowed_statuses = _normalize_anilist_statuses(statuses)
     allowed_set = set(allowed_statuses)
 
@@ -485,6 +545,7 @@ def fetch_anilist_anime_lists(access_token, user_id=None, username=None, statuse
     per_chunk = 500
 
     while True:
+        t_chunk = time.time()
         data = _anilist_graphql(
             _ANILIST_MEDIA_LIST_QUERY,
             variables={
@@ -498,6 +559,11 @@ def fetch_anilist_anime_lists(access_token, user_id=None, username=None, statuse
         )
         collection = data.get("MediaListCollection") or {}
         lists = collection.get("lists") or []
+        chunk_entries = sum(len(lst.get("entries") or []) for lst in lists)
+        logger.debug(
+            "AniList MediaListCollection chunk %d fetched in %.2fs (%d entries across %d lists, hasNextChunk=%s).",
+            chunk, time.time() - t_chunk, chunk_entries, len(lists), bool(collection.get("hasNextChunk")),
+        )
         for lst in lists:
             list_status = lst.get("status")
             entries = lst.get("entries") or []
@@ -879,16 +945,32 @@ def _load_anilist_titles_for_search():
         and (now - float(cache.get("fetched_at", 0))) < float(ANILIST_CACHE_TTL)
     )
     if cache_fresh:
-        logger.trace(
-            "Using fresh AniList cache [%s] (%d anime, %d titles, age %.0fs).",
+        logger.debug(
+            "AniList cache HIT [%s] (%d anime, %d titles, age %.0fs / TTL %ds).",
             ", ".join(target_statuses),
             cache.get("anime_count", 0),
             len(cache["all_titles"]),
             now - float(cache.get("fetched_at", 0)),
+            ANILIST_CACHE_TTL,
         )
         return cache["all_titles"]
 
+    if cache is None:
+        miss_reason = "cache file missing"
+    elif not statuses_match:
+        miss_reason = "configured statuses changed ({0} -> {1})".format(
+            ",".join(cached_statuses) or "none", ",".join(target_statuses)
+        )
+    elif ANILIST_CACHE_TTL <= 0:
+        miss_reason = "ANILIST_CACHE_TTL=0"
+    else:
+        miss_reason = "cache expired (age %.0fs >= TTL %ds)" % (
+            now - float(cache.get("fetched_at", 0)), ANILIST_CACHE_TTL
+        )
+    logger.debug("AniList cache MISS (%s); refreshing live from AniList GraphQL API.", miss_reason)
+
     if auth and auth.get("access_token"):
+        t_al = time.time()
         try:
             fresh = fetch_anilist_anime_lists(
                 auth["access_token"],
@@ -897,25 +979,27 @@ def _load_anilist_titles_for_search():
                 statuses=target_statuses,
                 timeout=ANILIST_API_TIMEOUT,
             )
+            al_elapsed = time.time() - t_al
             try:
                 _atomic_write_json(cache_path, fresh, restrict_perms=False)
             except Exception as exc:
-                logger.trace("Could not persist AniList cache: %s", exc)
+                logger.warning("Could not persist AniList cache: %s", exc)
             counts_str = ", ".join(
                 "{0}={1}".format(s, fresh.get("status_counts", {}).get(s, 0))
                 for s in target_statuses
             )
             logger.info(
-                "Refreshed AniList [%s] lists for '%s': %d anime (%s), %d titles.",
+                "Refreshed AniList [%s] lists for '%s' in %.2fs: %d anime (%s), %d titles.",
                 ", ".join(target_statuses),
                 fresh.get("username") or auth.get("user_id"),
+                al_elapsed,
                 fresh["anime_count"],
                 counts_str,
                 fresh["title_count"],
             )
             return fresh["all_titles"]
         except Exception as exc:
-            logger.warning("AniList live refresh failed (%s); checking local cache fallback.", exc)
+            logger.warning("AniList live refresh failed after %.2fs (%s); checking local cache fallback.", time.time() - t_al, exc)
 
     if cache and isinstance(cache.get("all_titles"), list):
         logger.info(
@@ -1318,14 +1402,21 @@ def run_anilist_setup_and_sync(argv=None):
     3. Saves credentials & title cache locally so `-al` works immediately in qBittorrent.
     """
     parser = argparse.ArgumentParser(
-        description="Authorize AniList and sync configured anime categories (Currently Watching + Completed) for the Nyaa.si qBittorrent plugin."
+        description="Authorize AniList and sync configured anime categories (Currently Watching + Completed + Plan to Watch) for the Nyaa.si qBittorrent plugin."
     )
     parser.add_argument("--reauth", action="store_true", help="Force a fresh AniList OAuth2 browser login.")
     parser.add_argument("--logout", action="store_true", help="Remove saved AniList token and cached titles.")
     parser.add_argument("--list", action="store_true", help="Display cached AniList titles without re-authorizing.")
     parser.add_argument("--client-id", default="", help="AniList OAuth2 Client ID (overrides USER SETTINGS).")
     parser.add_argument("--port", type=int, default=ANILIST_REDIRECT_PORT, help="Local OAuth2 callback port.")
+    parser.add_argument(
+        "--log-level",
+        default="",
+        help="Override LOG_LEVEL for this run (TRACE, DEBUG, INFO, WARNING, ERROR, CRITICAL, OFF).",
+    )
     args = parser.parse_args(argv)
+    if args.log_level:
+        configure_logging(args.log_level)
     for _stream in (sys.stdout, sys.stderr):
         if hasattr(_stream, "reconfigure"):
             try:
@@ -1478,7 +1569,7 @@ def _read_token(match):
             hm = (hour, minute)
         return day, hm
     except ValueError as e:
-        logger.trace("Ignoring invalid date token '%s': %s", match.group(0), str(e))
+        logger.warning("Ignoring invalid date token '%s': %s", match.group(0), str(e))
         return None
 
 
@@ -1684,7 +1775,7 @@ class nyaasi(object):
         try:
             parser.feed(html)
         except Exception as e:
-            logger.trace("Parser raised an unexpected error: %s. Using whatever entries were collected before the error.", str(e))
+            logger.error("Parser raised an unexpected error: %s. Using whatever entries were collected before the error.", str(e))
         try:
             parser.close()
         except Exception:
@@ -1693,8 +1784,10 @@ class nyaasi(object):
 
     def search(self, what, cat='all'):
         """Retrieve and parse engine search results by category and query."""
-        logger.trace("Initializing lookup profile. Arguments - query content: '%s', target category: '%s'", what, cat)
+        logger.debug("Initializing lookup profile. Arguments - query content: '%s', target category: '%s' | log_level=%s",
+                     what, cat, logging.getLevelName(logger.level))
         t_start = time.time()
+        t_al_load = 0.0
         req_times = []
         first_result = []
         try:
@@ -1705,13 +1798,26 @@ class nyaasi(object):
         unquoted_what = urlparse.unquote(what.replace('+', ' '))
         without_al, use_anilist = parse_anilist_flag(unquoted_what)
         query_processed, min_ts, max_ts = parse_search_filters(without_al)
-        logger.trace("Clean query: '%s' | UTC epoch window: min=%s max=%s | AniList filter: %s",
+        logger.debug("Clean query: '%s' | UTC epoch window: min=%s max=%s | AniList filter: %s",
                      query_processed, min_ts, max_ts, use_anilist)
 
         anilist_matcher = None
         if use_anilist:
+            t_al_start = time.time()
             al_titles = _load_anilist_titles_for_search()
+            t_match_start = time.time()
             anilist_matcher = AniListTitleMatcher(al_titles)
+            t_al_load = time.time() - t_al_start
+            logger.debug(
+                "AniList matcher ready in %.2fs (load+build total %.2fs): %d raw titles -> %d exact latin, %d romaji, %d CJK terms (threshold=%.1f%%).",
+                time.time() - t_match_start,
+                t_al_load,
+                len(al_titles),
+                len(anilist_matcher._latin_terms),
+                len(anilist_matcher._fuzzy_romaji),
+                len(anilist_matcher._cjk_terms),
+                anilist_matcher.threshold_pct,
+            )
             if not anilist_matcher:
                 logger.info("AniList '-al' filter active with 0 titles; returning no results.")
                 return
@@ -1720,10 +1826,10 @@ class nyaasi(object):
             query = urlparse.quote_plus(query_processed)
         else:
             query = urlparse.quote_plus(DEFAULT_QUERY)
-            logger.trace("Query resolved empty after token stripping. Using default composite query.")
+            logger.debug("Query resolved empty after token stripping. Using default composite query.")
 
         url = str("{0}/?f=0&c={1}&q={2}&s=id&o=desc".format(self.url, NYAA_CATEGORY, query))
-        logger.trace("Constructed query baseline endpoint index URI: %s", url)
+        logger.debug("Constructed query baseline endpoint index URI: %s", url)
 
         page_cache = {}
         out_lock = threading.Lock()
@@ -1738,10 +1844,15 @@ class nyaasi(object):
             with out_lock:
                 if key in seen or state['pipe_closed']:
                     return
-            if anilist_matcher is not None and not anilist_matcher.matches(each.get('name', '')):
-                with out_lock:
-                    seen.add(key)
-                return
+            if anilist_matcher is not None:
+                t_name = each.get('name', '')
+                score = anilist_matcher.match_score(t_name)
+                if score < anilist_matcher.threshold_pct:
+                    logger.debug("AniList SKIP (%.1f%% < %.1f%%): %s", score, anilist_matcher.threshold_pct, t_name)
+                    with out_lock:
+                        seen.add(key)
+                    return
+                logger.debug("AniList MATCH (%.1f%%): %s", score, t_name)
             with out_lock:
                 if key in seen or state['pipe_closed']:
                     return
@@ -1764,11 +1875,11 @@ class nyaasi(object):
                 except (BrokenPipeError, OSError) as e:
                     if isinstance(e, BrokenPipeError) or getattr(e, 'errno', None) in (errno.EPIPE, errno.EINVAL):
                         state['pipe_closed'] = True
-                        logger.trace("Output pipe closed by qBittorrent (%s); stopping result emission.", str(e))
+                        logger.debug("Output pipe closed by qBittorrent (%s); stopping result emission.", str(e))
                     else:
-                        logger.trace("Skipping malformed entry '%s': %s", each.get('name'), str(e))
+                        logger.error("Skipping malformed entry '%s': %s", each.get('name'), str(e))
                 except Exception as e:
-                    logger.trace("Skipping malformed entry '%s': %s", each.get('name'), str(e))
+                    logger.error("Skipping malformed entry '%s': %s", each.get('name'), str(e))
 
         def in_window(real_ts):
             if real_ts > 0:
@@ -1794,15 +1905,17 @@ class nyaasi(object):
                 return page_cache[page_num]
             target = url + "&p={}".format(page_num)
             for attempt in range(1, attempts + 1):
+                t_req = time.time()
                 try:
-                    t_req = time.time()
                     res = retrieve_url(target)
-                    req_times.append(time.time() - t_req)
+                    req_elapsed = time.time() - t_req
+                    req_times.append(req_elapsed)
                 except Exception as e:
                     res = None
-                    logger.trace("Fetch of page %d failed (attempt %d/%d): %s", page_num, attempt, attempts, str(e))
+                    logger.warning("Fetch of page %d failed (attempt %d/%d): %s", page_num, attempt, attempts, str(e))
                 if res:
                     hits = self._parse_page(res)
+                    logger.debug("Fetched page %d in %.2fs (%d entries).", page_num, req_elapsed, len(hits))
                     page_cache[page_num] = hits
                     emit(hits)
                     return hits
@@ -1916,14 +2029,15 @@ class nyaasi(object):
                     newer = last_newer
                 if first_not_newer is not None:
                     hi = first_not_newer
-            logger.trace("Seek complete: starting at page %d", hi)
+            logger.debug("Seek complete: starting at page %d", hi)
             return hi
 
         stop_searching = False
         pending = {}
 
+        t_seek_start = time.time()
         first_page = find_start_page()
-        t_seek = time.time() - t_start
+        t_seek = time.time() - t_seek_start
         next_submit = first_page
         next_process = first_page
 
@@ -1943,7 +2057,7 @@ class nyaasi(object):
                 logger.warning("Page %d could not be retrieved after %d attempts; results may be incomplete.", p_num, self.fetch_retries)
                 break
 
-            logger.trace("Processing %d entries from page %d", len(hits), p_num)
+            logger.debug("Processing %d entries from page %d", len(hits), p_num)
             for each in hits:
                 try:
                     real_ts = int(each.get('pub_date', -1))
@@ -1954,7 +2068,7 @@ class nyaasi(object):
                     if max_ts is not None and real_ts > max_ts:
                         continue
                     if min_ts is not None and real_ts < min_ts:
-                        logger.trace("Entry '%s' [%d] is older than the lower bound [%d]; ending search.", each.get('name'), real_ts, min_ts)
+                        logger.debug("Entry '%s' [%d] is older than the lower bound [%d]; ending search.", each.get('name'), real_ts, min_ts)
                         stop_searching = True
                         break
 
@@ -1963,14 +2077,14 @@ class nyaasi(object):
             if stop_searching:
                 break
             if len(hits) < 75:
-                logger.trace("Page %d returned %d entries (<75): last page.", p_num, len(hits))
+                logger.debug("Page %d returned %d entries (<75): last page.", p_num, len(hits))
                 break
             next_process += 1
 
         total = time.time() - t_start
         reqs = list(req_times)
-        logger.info("Search done in %.2fs | seek %.2fs | first result at %s | %d results | al=%s | q='%s' | %d requests, avg %.2fs, slowest %.2fs",
-                    total, t_seek,
+        logger.info("Search done in %.2fs | al_load %.2fs | seek %.2fs | first result at %s | %d results | al=%s | q='%s' | %d requests, avg %.2fs, slowest %.2fs",
+                    total, t_al_load, t_seek,
                     ("%.2fs" % first_result[0]) if first_result else "n/a",
                     state['shown'], "ON" if use_anilist else "OFF",
                     query_processed if query_processed else "<DEFAULT>",

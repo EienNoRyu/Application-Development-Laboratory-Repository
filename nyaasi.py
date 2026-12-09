@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.8
+#VERSION: 3.9
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -73,6 +73,13 @@ BOLD_RESULT_INDEX = True
 # (native shlwapi.dll StrCmpLogicalW on Windows; zero-padded natural sort fallback on
 # Linux/macOS) before assigning sequential numbers [𝟎𝟏]..[𝐍].
 NATURAL_SORT_ORDER = True
+
+# Explicitly pin auto-selected AniList matches to the VERY TOP of qBittorrent's
+# Name-sorted torrent list (ascending A -> Z) by leading with '#' (U+0023):
+#   True  = "# [𝟎𝟏] 🌟 <torrent>" -> sorts strictly BEFORE '[', '0-9', and 'A-Z'
+#           under Windows CompareStringEx / Qt QCollator (while staying below '!' alarms).
+#   False = "🌟 [𝟎𝟏] <torrent>"   -> emoji collation sorts after 'Z' on Windows.
+PIN_SELECTED_TO_TOP = True
 
 # Number of result pages downloaded at the same time.
 # The first round downloads this many pages at once, so a date range that lives in
@@ -309,7 +316,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.8"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.9"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -2139,6 +2146,19 @@ def _format_seq_number(num, total_count=0, use_bold=None):
     return str(int(num))
 
 
+def _format_auto_selected_name(raw_name, num_str=None, badge=None, pin_top=None):
+    """Format an auto-selected torrent name, pinning it to the top of Name sort when PIN_SELECTED_TO_TOP=True."""
+    b = str(AUTO_SELECT_BADGE if badge is None else badge or "🌟").replace('|', ' ').strip() or "🌟"
+    pin = bool(PIN_SELECTED_TO_TOP if pin_top is None else pin_top)
+    if pin:
+        if num_str:
+            return "# [{0}] {1} {2}".format(num_str, b, raw_name)
+        return "# {0} {1}".format(b, raw_name)
+    if num_str:
+        return "{0} [{1}] {2}".format(b, num_str, raw_name)
+    return "{0} {1}".format(b, raw_name)
+
+
 class nyaasi(object):
     """Class used by qBittorrent to search for torrents."""
 
@@ -2531,12 +2551,8 @@ class nyaasi(object):
                     return
                 if auto_select_active:
                     if is_auto_selected:
-                        badge = str(AUTO_SELECT_BADGE or "🌟").replace('|', ' ').strip()
-                        sel_num = _format_seq_number(state['selected'] + 1)
-                        if SHOW_RESULT_INDEX:
-                            item['name'] = "{0} [{1}] {2}".format(badge, sel_num, raw_name)
-                        else:
-                            item['name'] = "{0} {1}".format(badge, raw_name)
+                        sel_num = _format_seq_number(state['selected'] + 1) if SHOW_RESULT_INDEX else None
+                        item['name'] = _format_auto_selected_name(raw_name, num_str=sel_num)
                 elif SHOW_RESULT_INDEX:
                     seq_num = _format_seq_number(state['shown'] + 1)
                     item['name'] = "[{0}] {1}".format(seq_num, raw_name)
@@ -2795,17 +2811,13 @@ class nyaasi(object):
                 ordered_entries = _windows_natural_sort(buffered_entries, key_fn=lambda e: e[1])
                 total_numbered = len(ordered_entries)
 
-            badge = str(AUTO_SELECT_BADGE or "🌟").replace('|', ' ').strip()
             for item, raw_name, is_sel in ordered_entries:
                 if state['pipe_closed'] or abort_event.is_set():
                     break
                 if auto_select_active:
                     if is_sel:
-                        num_str = _format_seq_number(state['selected'] + 1, total_numbered)
-                        if SHOW_RESULT_INDEX:
-                            item['name'] = "{0} [{1}] {2}".format(badge, num_str, raw_name)
-                        else:
-                            item['name'] = "{0} {1}".format(badge, raw_name)
+                        num_str = _format_seq_number(state['selected'] + 1, total_numbered) if SHOW_RESULT_INDEX else None
+                        item['name'] = _format_auto_selected_name(raw_name, num_str=num_str)
                 elif SHOW_RESULT_INDEX:
                     num_str = _format_seq_number(state['shown'] + 1, total_numbered)
                     item['name'] = "[{0}] {1}".format(num_str, raw_name)

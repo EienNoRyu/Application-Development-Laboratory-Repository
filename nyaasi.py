@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.7
+#VERSION: 3.8
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -60,8 +60,19 @@ SHOW_RESULT_INDEX = True
 AUTO_SELECT_MATCHED = True
 
 # Badge prepended to auto-selected AniList matches when AUTO_SELECT_MATCHED is True
-# on unfiltered searches (without `-al`).
-AUTO_SELECT_BADGE = "[★]"
+# on unfiltered searches (without `-al`). No brackets — uses vivid full-color glowing star
+# emoji (🌟) so it stands out immediately in qBittorrent's Search table.
+AUTO_SELECT_BADGE = "🌟"
+
+# Render sequential numbers in bold Unicode digits (e.g. [𝟎𝟏], [𝟎𝟐], ..., [𝟑𝟕],
+# zero-padded so qBittorrent's Name sort keeps exact numeric order) for maximum visibility.
+# Set False for plain ASCII digits ([1], [2], ...).
+BOLD_RESULT_INDEX = True
+
+# Sort retrieved/auto-selected torrents using Windows Explorer Natural Naming Sort Order
+# (native shlwapi.dll StrCmpLogicalW on Windows; zero-padded natural sort fallback on
+# Linux/macOS) before assigning sequential numbers [𝟎𝟏]..[𝐍].
+NATURAL_SORT_ORDER = True
 
 # Number of result pages downloaded at the same time.
 # The first round downloads this many pages at once, so a date range that lives in
@@ -298,7 +309,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.7"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.8"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -2078,6 +2089,56 @@ def _spawn(fn, *args):
     return result
 
 
+_BOLD_DIGIT_MAP = str.maketrans("0123456789", "𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗")
+_NATURAL_SPLIT_RE = re.compile(r'(\d+)')
+_WIN_STRCMP_LOGICAL = None
+if os.name == 'nt':
+    try:
+        import ctypes as _ctypes
+        _shlwapi = _ctypes.windll.shlwapi
+        _shlwapi.StrCmpLogicalW.argtypes = [_ctypes.c_wchar_p, _ctypes.c_wchar_p]
+        _shlwapi.StrCmpLogicalW.restype = _ctypes.c_int
+        _WIN_STRCMP_LOGICAL = _shlwapi.StrCmpLogicalW
+    except Exception:
+        _WIN_STRCMP_LOGICAL = None
+
+
+def _natural_sort_fallback_key(name):
+    """Cross-platform Windows Explorer natural sort key (mirrors animanif.ps1 Get-NaturalSortKey)."""
+    parts = _NATURAL_SPLIT_RE.split(str(name or ""))
+    out = []
+    for part in parts:
+        if part.isdigit():
+            out.append(part.zfill(20))
+        else:
+            out.append(part.lower())
+    return "".join(out)
+
+
+def _windows_natural_sort(entries, key_fn):
+    """Sort entries in exact Windows Explorer Natural Naming Sort Order (StrCmpLogicalW on Windows)."""
+    if _WIN_STRCMP_LOGICAL is not None:
+        from functools import cmp_to_key
+        def _cmp(a, b):
+            na = str(key_fn(a) or "")
+            nb = str(key_fn(b) or "")
+            r = _WIN_STRCMP_LOGICAL(na, nb)
+            if r != 0:
+                return r
+            return -1 if na < nb else (1 if na > nb else 0)
+        return sorted(entries, key=cmp_to_key(_cmp))
+    return sorted(entries, key=lambda x: (_natural_sort_fallback_key(key_fn(x)), str(key_fn(x) or "")))
+
+
+def _format_seq_number(num, total_count=0, use_bold=None):
+    """Format 1-based sequence number; zero-padded bold Unicode digits when BOLD_RESULT_INDEX=True."""
+    bold = BOLD_RESULT_INDEX if use_bold is None else bool(use_bold)
+    if bold:
+        width = max(2, len(str(max(1, int(total_count or num)))))
+        return str(int(num)).zfill(width).translate(_BOLD_DIGIT_MAP)
+    return str(int(num))
+
+
 class nyaasi(object):
     """Class used by qBittorrent to search for torrents."""
 
@@ -2405,6 +2466,8 @@ class nyaasi(object):
         advisory_near_misses = []
         advisory_new_seasons = {}
         state = {'shown': 0, 'selected': 0, 'pipe_closed': False}
+        buffered_entries = []
+        use_buffered_natural_sort = bool(NATURAL_SORT_ORDER) and (bool(SHOW_RESULT_INDEX) or bool(auto_select_active) or bool(use_anilist))
 
         def trigger_critical_alarm(code, headline, action, desc_url=None):
             with out_lock:
@@ -2463,16 +2526,19 @@ class nyaasi(object):
                 if isinstance(item.get('name'), str) and '|' in item['name']:
                     item['name'] = item['name'].replace('|', ' ')
                 raw_name = item.get('name', '')
+                if use_buffered_natural_sort:
+                    buffered_entries.append((item, raw_name, bool(is_auto_selected)))
+                    return
                 if auto_select_active:
                     if is_auto_selected:
-                        badge = str(AUTO_SELECT_BADGE or "[★]").replace('|', ' ').strip()
-                        sel_num = state['selected'] + 1
+                        badge = str(AUTO_SELECT_BADGE or "🌟").replace('|', ' ').strip()
+                        sel_num = _format_seq_number(state['selected'] + 1)
                         if SHOW_RESULT_INDEX:
                             item['name'] = "{0} [{1}] {2}".format(badge, sel_num, raw_name)
                         else:
                             item['name'] = "{0} {1}".format(badge, raw_name)
                 elif SHOW_RESULT_INDEX:
-                    seq_num = state['shown'] + 1
+                    seq_num = _format_seq_number(state['shown'] + 1)
                     item['name'] = "[{0}] {1}".format(seq_num, raw_name)
                 try:
                     prettyPrinter(item)
@@ -2717,6 +2783,47 @@ class nyaasi(object):
                 logger.debug("Page %d returned %d entries (<75): last page.", p_num, len(hits))
                 break
             next_process += 1
+
+        # Emit buffered entries in exact Windows Explorer Natural Naming Sort Order
+        if use_buffered_natural_sort and buffered_entries and not abort_event.is_set():
+            if auto_select_active:
+                matched_buf = _windows_natural_sort([e for e in buffered_entries if e[2]], key_fn=lambda e: e[1])
+                unmatched_buf = _windows_natural_sort([e for e in buffered_entries if not e[2]], key_fn=lambda e: e[1])
+                ordered_entries = matched_buf + unmatched_buf
+                total_numbered = len(matched_buf)
+            else:
+                ordered_entries = _windows_natural_sort(buffered_entries, key_fn=lambda e: e[1])
+                total_numbered = len(ordered_entries)
+
+            badge = str(AUTO_SELECT_BADGE or "🌟").replace('|', ' ').strip()
+            for item, raw_name, is_sel in ordered_entries:
+                if state['pipe_closed'] or abort_event.is_set():
+                    break
+                if auto_select_active:
+                    if is_sel:
+                        num_str = _format_seq_number(state['selected'] + 1, total_numbered)
+                        if SHOW_RESULT_INDEX:
+                            item['name'] = "{0} [{1}] {2}".format(badge, num_str, raw_name)
+                        else:
+                            item['name'] = "{0} {1}".format(badge, raw_name)
+                elif SHOW_RESULT_INDEX:
+                    num_str = _format_seq_number(state['shown'] + 1, total_numbered)
+                    item['name'] = "[{0}] {1}".format(num_str, raw_name)
+                try:
+                    prettyPrinter(item)
+                    state['shown'] += 1
+                    if is_sel or use_anilist:
+                        state['selected'] += 1
+                    if not first_result:
+                        first_result.append(time.time() - t_start)
+                except (BrokenPipeError, OSError) as e:
+                    if isinstance(e, BrokenPipeError) or getattr(e, 'errno', None) in (errno.EPIPE, errno.EINVAL):
+                        state['pipe_closed'] = True
+                        logger.debug("Output pipe closed by qBittorrent (%s); stopping result emission.", str(e))
+                    else:
+                        logger.error("Skipping malformed entry '%s': %s", raw_name, str(e))
+                except Exception as e:
+                    logger.error("Skipping malformed entry '%s': %s", raw_name, str(e))
 
         # ALARM 6 (Advisory): Surface any close near-misses (80%..89.9%) or un-added franchise seasons
         if ENABLE_UNMATCHED_ADVISORY_ALARM and not abort_event.is_set() and use_anilist and anilist_matcher is not None:

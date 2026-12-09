@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.1
+#VERSION: 3.2
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -103,6 +103,20 @@ ANILIST_MATCH_THRESHOLD = 90
 # "uu"/"u", "shi"/"si", "chi"/"ti", "tsu"/"tu", "fu"/"hu", "ji"/"zi") when
 # ANILIST_MATCH_THRESHOLD < 100. Set False to rely purely on raw similarity %.
 ANILIST_ROMAJI_EQUIVALENCE = True
+
+# Prevent cross-season franchise bleed (e.g. a COMPLETED Season 1 entry matching
+# an un-added Season 6 / new arc release like JoJo Steel Ball Run). When True,
+# explicit Season N (N >= 2) torrents only match entries that cover Season N.
+ANILIST_STRICT_SEASON_MATCH = True
+
+# Optional custom aliases / shorthand titles (case-insensitive) to ALWAYS allow
+# when `-al` is passed — useful if a release group invents a shorthand before
+# AniList adds it as a synonym. Example: ("My Custom Alias", "Short Name")
+ANILIST_CUSTOM_ALIASES = ()
+
+# Optional blocklist of titles or noisy AniList synonyms to NEVER match when `-al`
+# is passed. Example: ("Some Noisy Synonym", "Unwanted Show")
+ANILIST_BLOCKLIST = ()
 
 # --- AniList OAuth2 & Sync Settings ---
 
@@ -249,7 +263,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.1"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.2"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -953,7 +967,7 @@ def _load_anilist_titles_for_search():
             now - float(cache.get("fetched_at", 0)),
             ANILIST_CACHE_TTL,
         )
-        return cache["all_titles"]
+        return cache
 
     if cache is None:
         miss_reason = "cache file missing"
@@ -997,7 +1011,7 @@ def _load_anilist_titles_for_search():
                 counts_str,
                 fresh["title_count"],
             )
-            return fresh["all_titles"]
+            return fresh
         except Exception as exc:
             logger.warning("AniList live refresh failed after %.2fs (%s); checking local cache fallback.", time.time() - t_al, exc)
 
@@ -1006,13 +1020,13 @@ def _load_anilist_titles_for_search():
             "Using cached AniList list (%d titles).",
             len(cache["all_titles"]),
         )
-        return cache["all_titles"]
+        return cache
 
     logger.warning(
         "AniList '-al' filter requested, but no authorization or cached list was found. "
         "Run 'python nyaasi.py' once to authorize your AniList account."
     )
-    return []
+    return {}
 
 
 # --- Torrent Title Matching Engine (Exact + Romaji Equivalence + Configurable Fuzzy %) ---
@@ -1187,60 +1201,84 @@ def _extract_torrent_surfaces(torrent_name):
 
 
 def _fuzzy_similarity_pct(target, candidate, min_ratio):
-    """Return best similarity percentage (0..100) between target and candidate (full or word window)."""
+    """Return whole-segment similarity percentage (0..100) between target and candidate.
+
+    Compares the full normalized segment rather than sliding sub-windows so trailing
+    arc/season subtitles (e.g. 'Steel Ball Run', '3rd Season') are never silently
+    truncated into false-positive matches against earlier seasons.
+    """
     if not target or not candidate:
         return 0.0
     if target == candidate:
         return 100.0
 
-    best = 0.0
     t_len, c_len = len(target), len(candidate)
-    if min(t_len, c_len) / float(max(t_len, c_len)) >= min_ratio:
-        sm = difflib.SequenceMatcher(None, target, candidate)
-        if sm.real_quick_ratio() >= min_ratio and sm.quick_ratio() >= min_ratio:
-            best = sm.ratio()
-            if best >= min_ratio:
-                return best * 100.0
-
-    # Sliding word-window check when the torrent segment contains extra words around the title
-    t_words = target.split()
-    c_words = candidate.split()
-    tw = len(t_words)
-    cw = len(c_words)
-    if tw >= 2 and cw > tw:
-        win_sizes = [tw]
-        if tw >= 3:
-            win_sizes.extend([tw - 1, tw + 1])
-        for w in win_sizes:
-            if w <= 0 or w > cw:
-                continue
-            for i in range(0, cw - w + 1):
-                sub = " ".join(c_words[i:i + w])
-                sl = len(sub)
-                if min(t_len, sl) / float(max(t_len, sl)) < min_ratio:
-                    continue
-                sm = difflib.SequenceMatcher(None, target, sub)
-                if sm.real_quick_ratio() < min_ratio or sm.quick_ratio() < min_ratio:
-                    continue
-                ratio = sm.ratio()
-                if ratio > best:
-                    best = ratio
-                    if best >= min_ratio:
-                        return best * 100.0
-
-    return best * 100.0
+    if min(t_len, c_len) / float(max(t_len, c_len)) < min_ratio:
+        return 0.0
+    sm = difflib.SequenceMatcher(None, target, candidate)
+    if sm.real_quick_ratio() < min_ratio or sm.quick_ratio() < min_ratio:
+        return 0.0
+    return sm.ratio() * 100.0
 
 
 _SUBTITLE_SPLIT_RE = re.compile(r'\s*[:\uff1a]\s*|\s+[~\uff5e]\s+')
+_ENTRY_SEASON_RE = re.compile(
+    r'(?:\b(?P<ord>\d{1,2})(?:st|nd|rd|th)\s+season\b|'
+    r'\bseason\s+(?P<snum>\d{1,2})\b|'
+    r'\bs0?(?P<sshort>\d{1,2})\b|'
+    r'\s+(?P<roman>ii|iii|iv|v)$)',
+    re.IGNORECASE,
+)
+_GENERIC_SYNONYM_STOPWORDS = frozenset({
+    "ova", "oad", "ona", "special", "specials", "movie", "film", "part",
+    "season", "episode", "extra", "extras", "bonus", "recap", "preview",
+    "tv", "the", "and", "plus", "new", "remake", "reboot", "final", "end",
+})
+_FRAGMENT_SYNONYM_RE = re.compile(r'^\d+\s*(?:&|\+|and)\s*', re.IGNORECASE)
+
+
+def _extract_season_number_from_torrent(torrent_name):
+    """Return explicit season integer (e.g. 2, 3, 6) from torrent_name, or None if unnumbered/S01."""
+    if not torrent_name:
+        return None
+    s = _FILE_EXT_RE.sub("", str(torrent_name))
+    s = _CRC_BRACKET_RE.sub(" ", s)
+    m_sxe = re.search(r'\bS0?(\d{1,2})E\d{1,3}\b', s, re.IGNORECASE)
+    if m_sxe:
+        n = int(m_sxe.group(1))
+        return n if n >= 1 else None
+    m_ord = re.search(r'\b(\d{1,2})(?:st|nd|rd|th)\s+season\b', s, re.IGNORECASE)
+    if m_ord:
+        return int(m_ord.group(1))
+    m_snum = re.search(r'\bseason\s+(\d{1,2})\b', s, re.IGNORECASE)
+    if m_snum:
+        return int(m_snum.group(1))
+    core_head, _, _, _ = _extract_torrent_surfaces(torrent_name)
+    m_rom = re.search(r'\s+(ii|iii|iv|v)$', core_head)
+    if m_rom:
+        return _ROMAN_TO_INT.get(m_rom.group(1))
+    return None
+
+
+def _extract_season_number_from_title(norm_title):
+    """Return explicit season integer from a normalized AniList title, or None if Season 1/unnumbered."""
+    if not norm_title:
+        return None
+    m = _ENTRY_SEASON_RE.search(norm_title)
+    if not m:
+        return None
+    if m.group("roman"):
+        return _ROMAN_TO_INT.get(m.group("roman").lower())
+    num_str = m.group("ord") or m.group("snum") or m.group("sshort")
+    try:
+        n = int(num_str)
+        return n if n >= 1 else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _is_valid_short_latin_term(variant):
-    """Return True iff a <=3-char Latin/digit variant is a safe short title/acronym.
-
-    Rejects pure-numeric fragments (e.g. '2', '3' from malformed comma-split AniList
-    synonyms such as CØDE:BREAKER OVA) and single-character Latin tokens that cause
-    false-positive collisions.
-    """
+    """Return True iff a <=3-char Latin/digit variant is a safe short title/acronym."""
     if not variant:
         return False
     compact = variant.replace(" ", "")
@@ -1248,17 +1286,40 @@ def _is_valid_short_latin_term(variant):
         return False
     if compact.isdigit():
         return False
+    if variant in _GENERIC_SYNONYM_STOPWORDS:
+        return False
+    return True
+
+
+def _is_safe_synonym(raw_synonym):
+    """Deterministic quality gate for community-contributed AniList synonyms.
+
+    Rejects pure-numeric fragments ('2', '3'), 1-char Latin tokens, comma-split
+    garbage ('3 & Plus 1'), and generic single-word dictionary stopwords ('ova', 'special').
+    Official romaji/english/native/userPreferred titles bypass this filter.
+    """
+    if not raw_synonym:
+        return False
+    raw_s = str(raw_synonym).strip()
+    if not raw_s:
+        return False
+    if _FRAGMENT_SYNONYM_RE.match(raw_s):
+        return False
+    norm = _normalize_title_text(raw_s)
+    if not norm:
+        return False
+    if _has_cjk(norm):
+        return True
+    compact = norm.replace(" ", "")
+    if compact.isdigit() or len(compact) < 2:
+        return False
+    if norm in _GENERIC_SYNONYM_STOPWORDS:
+        return False
     return True
 
 
 def _extract_subtitle_prefixes(raw_title):
-    """Extract a distinctive main-title prefix before a subtitle delimiter (':' / '~').
-
-    Handles releases that omit long light-novel subtitles (e.g. AniList:
-    'Magic Repo Man: Dumped by My Party, ...' vs Nyaa.si: '[ToonsHub] Magic Repo Man S01E10 ...').
-    Only extracts prefixes that are sufficiently distinctive to avoid generic collisions,
-    and these prefixes are matched strictly by exact segment equality (never loose substring).
-    """
+    """Extract a distinctive main-title prefix before a subtitle delimiter (':' / '~')."""
     if not raw_title:
         return []
     parts = _SUBTITLE_SPLIT_RE.split(str(raw_title).strip(), maxsplit=1)
@@ -1273,7 +1334,7 @@ def _extract_subtitle_prefixes(raw_title):
     if _has_cjk(pre_norm):
         return [pre_norm] if len(pre_norm) >= 4 else []
     compact = pre_norm.replace(" ", "")
-    if compact.isdigit():
+    if compact.isdigit() or pre_norm in _GENERIC_SYNONYM_STOPWORDS:
         return []
     words = pre_norm.split()
     if (len(words) >= 2 and len(pre_norm) >= 10) or len(pre_norm) >= 12:
@@ -1284,18 +1345,21 @@ def _extract_subtitle_prefixes(raw_title):
 class AniListTitleMatcher(object):
     """Matches Nyaa.si torrent names against configured AniList anime titles.
 
-    Supports 100% exact normalized matches, safe main-title subtitle prefix matches
-    (exact segment equality), romaji-equivalence matching, and configurable fuzzy
-    percentage matches (controlled by ANILIST_MATCH_THRESHOLD and
-    ANILIST_ROMAJI_EQUIVALENCE in USER SETTINGS).
-    Uses O(1) boundary/set lookups and thread-safe memoization so large lists
-    (thousands of titles) build and match rapidly.
+    v3.2 Hardened Architecture (3-Edge-Case Defense):
+      1. Missing/unofficial shorthand -> Safe distinctive colon-prefix extraction +
+         user-editable ANILIST_CUSTOM_ALIASES.
+      2. Multi-season franchise overlap -> Whole-segment fuzzy matching (no arc-truncating
+         sliding window), franchise-aware prefix deduplication, and explicit Season N
+         conflict rejection (ANILIST_STRICT_SEASON_MATCH).
+      3. Dirty community synonyms -> Deterministic Synonym Quality Gate, exact-only
+         <=3-char acronym matching, ANILIST_BLOCKLIST, and traceable DEBUG match logging.
     """
 
-    def __init__(self, titles, threshold_pct=None, romaji_equivalence=None):
-        self.raw_titles = list(titles or [])
+    def __init__(self, titles_or_cache, threshold_pct=None, romaji_equivalence=None,
+                 strict_season_match=None, custom_aliases=None, blocklist=None):
         self._score_cache = {}
         self._cache_lock = threading.Lock()
+
         raw_thresh = ANILIST_MATCH_THRESHOLD if threshold_pct is None else threshold_pct
         try:
             self.threshold_pct = max(0.0, min(100.0, float(raw_thresh)))
@@ -1305,63 +1369,207 @@ class AniListTitleMatcher(object):
         self.romaji_equivalence = (
             ANILIST_ROMAJI_EQUIVALENCE if romaji_equivalence is None else bool(romaji_equivalence)
         )
+        self.strict_season_match = (
+            ANILIST_STRICT_SEASON_MATCH if strict_season_match is None else bool(strict_season_match)
+        )
 
-        self._cjk_short = set()          # 1-char CJK titles (exact core_head only)
-        self._cjk_terms = []             # >=2-char CJK titles
-        self._latin_short = set()        # safe 2-3 char Latin/alnum acronyms (exact head/segment only)
-        self._latin_terms = []           # >=4-char (padded, raw_variant) tuples (word-boundary exact)
-        self._latin_compact = {}         # >=5-char space-collapsed exact forms -> variant
-        self._prefix_exact = set()       # distinctive colon/subtitle main-title prefixes (exact head/segment only)
-        self._prefix_compact = {}        # space-collapsed distinctive prefixes -> prefix
-        self._prefix_romaji_exact = {}   # romaji-canonical distinctive prefixes -> prefix
-        self._fuzzy_latin = []           # >=4-char normalized Latin variants for % similarity
-        self._fuzzy_romaji = []          # romaji-canonical variants (deduplicated)
-        self._fuzzy_romaji_map = {}      # romaji-canonical -> original normalized variant
-        self._fuzzy_cjk = []             # >=3-char CJK variants for % similarity
+        raw_blocklist = ANILIST_BLOCKLIST if blocklist is None else blocklist
+        self._blocklist_norm = set()
+        for b in (raw_blocklist or ()):
+            bn = _normalize_title_text(b)
+            if bn:
+                self._blocklist_norm.add(bn)
 
-        seen_variants = set()
-        for raw in self.raw_titles:
-            for variant in _expand_title_variants(raw):
-                if variant in seen_variants:
+        raw_aliases = ANILIST_CUSTOM_ALIASES if custom_aliases is None else custom_aliases
+        alias_list = []
+        if isinstance(raw_aliases, dict):
+            for k, v in raw_aliases.items():
+                if k:
+                    alias_list.append(str(k))
+                if v:
+                    alias_list.append(str(v))
+        elif raw_aliases:
+            alias_list = [str(a) for a in raw_aliases if a]
+
+        structured_entries = []
+        self.raw_titles = []
+        if isinstance(titles_or_cache, dict) and isinstance(titles_or_cache.get("anime"), list):
+            for entry in titles_or_cache["anime"]:
+                if not isinstance(entry, dict):
                     continue
-                seen_variants.add(variant)
-                if _has_cjk(variant):
-                    if len(variant) <= 1:
-                        self._cjk_short.add(variant)
+                official = []
+                for field in ("romaji", "english", "native", "userPreferred"):
+                    val = entry.get(field)
+                    if val and str(val).strip():
+                        official.append(str(val).strip())
+                syns = []
+                for syn in (entry.get("synonyms") or []):
+                    if _is_safe_synonym(syn):
+                        syns.append(str(syn).strip())
+                entry_titles = official + syns
+                self.raw_titles.extend(entry_titles)
+                entry_seasons = set()
+                for t in official:
+                    sn = _extract_season_number_from_title(_normalize_title_text(t))
+                    if sn is not None:
+                        entry_seasons.add(sn)
+                if not entry_seasons:
+                    entry_seasons.add(1)
+                structured_entries.append({
+                    "id": entry.get("id"),
+                    "status": entry.get("status") or "",
+                    "titles": entry_titles,
+                    "seasons": entry_seasons,
+                })
+        elif isinstance(titles_or_cache, dict) and isinstance(titles_or_cache.get("all_titles"), list):
+            for t in titles_or_cache["all_titles"]:
+                if _is_safe_synonym(t):
+                    self.raw_titles.append(str(t).strip())
+                    sn = _extract_season_number_from_title(_normalize_title_text(t))
+                    structured_entries.append({
+                        "id": None,
+                        "status": "",
+                        "titles": [str(t).strip()],
+                        "seasons": {sn} if sn is not None else {1},
+                    })
+        elif isinstance(titles_or_cache, (list, tuple, set)):
+            for t in titles_or_cache:
+                if _is_safe_synonym(t):
+                    self.raw_titles.append(str(t).strip())
+                    sn = _extract_season_number_from_title(_normalize_title_text(t))
+                    structured_entries.append({
+                        "id": None,
+                        "status": "",
+                        "titles": [str(t).strip()],
+                        "seasons": {sn} if sn is not None else {1},
+                    })
+
+        for alias in alias_list:
+            alias_s = alias.strip()
+            if alias_s:
+                self.raw_titles.append(alias_s)
+                structured_entries.append({
+                    "id": "custom",
+                    "status": "ALIAS",
+                    "titles": [alias_s],
+                    "seasons": None,
+                })
+
+        self._cjk_short = {}
+        self._cjk_terms = {}
+        self._latin_short = {}
+        self._latin_terms = {}
+        self._latin_compact = {}
+        self._prefix_exact = {}
+        self._prefix_compact = {}
+        self._prefix_romaji_exact = {}
+        self._fuzzy_latin = []
+        self._fuzzy_romaji = []
+        self._fuzzy_romaji_map = {}
+        self._fuzzy_cjk = []
+        self._variant_meta = {}
+
+        def _merge_seasons(store, key, seasons):
+            if key not in store:
+                store[key] = None if seasons is None else set(seasons)
+            elif store[key] is None or seasons is None:
+                store[key] = None
+            else:
+                store[key].update(seasons)
+
+        # Count how many distinct anime entries share each extracted colon prefix
+        prefix_entry_count = {}
+        for ent in structured_entries:
+            ent_prefixes = set()
+            for raw in ent["titles"]:
+                for pre in _extract_subtitle_prefixes(raw):
+                    ent_prefixes.add(pre)
+            for pre in ent_prefixes:
+                prefix_entry_count[pre] = prefix_entry_count.get(pre, 0) + 1
+
+        for ent in structured_entries:
+            ent_seasons = ent["seasons"]
+            meta_tag = ""
+            if ent["id"] is not None:
+                meta_tag = "id={0}, {1}".format(ent["id"], ent["status"]) if ent["status"] else "id={0}".format(ent["id"])
+
+            for raw in ent["titles"]:
+                for variant in _expand_title_variants(raw):
+                    if variant in self._blocklist_norm:
+                        continue
+                    v_season = _extract_season_number_from_title(variant)
+                    eff_seasons = ent_seasons if v_season is None else ({v_season} if ent_seasons is not None else None)
+                    if variant not in self._variant_meta and meta_tag:
+                        self._variant_meta[variant] = meta_tag
+
+                    if _has_cjk(variant):
+                        if len(variant) <= 1:
+                            _merge_seasons(self._cjk_short, variant, eff_seasons)
+                        else:
+                            is_new = variant not in self._cjk_terms
+                            _merge_seasons(self._cjk_terms, variant, eff_seasons)
+                            if is_new and len(variant) >= 3:
+                                self._fuzzy_cjk.append(variant)
                     else:
-                        self._cjk_terms.append(variant)
-                        if len(variant) >= 3:
-                            self._fuzzy_cjk.append(variant)
-                else:
-                    if len(variant) <= 3:
-                        if _is_valid_short_latin_term(variant):
-                            self._latin_short.add(variant)
-                    else:
-                        padded = " " + variant + " "
-                        self._latin_terms.append((padded, variant))
-                        self._fuzzy_latin.append(variant)
-                        compact = variant.replace(" ", "")
-                        if len(compact) >= 5 and compact not in self._latin_compact:
-                            self._latin_compact[compact] = variant
+                        if len(variant) <= 3:
+                            if _is_valid_short_latin_term(variant):
+                                _merge_seasons(self._latin_short, variant, eff_seasons)
+                        else:
+                            is_new = variant not in self._latin_terms
+                            _merge_seasons(self._latin_terms, variant, eff_seasons)
+                            if is_new:
+                                self._fuzzy_latin.append(variant)
+                            compact = variant.replace(" ", "")
+                            if len(compact) >= 5:
+                                if compact not in self._latin_compact:
+                                    self._latin_compact[compact] = (variant, None if eff_seasons is None else set(eff_seasons))
+                                else:
+                                    old_v, old_s = self._latin_compact[compact]
+                                    if old_s is not None:
+                                        if eff_seasons is None:
+                                            self._latin_compact[compact] = (old_v, None)
+                                        else:
+                                            old_s.update(eff_seasons)
+                            if self.romaji_equivalence:
+                                rc = _romaji_canonical(variant)
+                                if rc and len(rc) >= 4 and rc not in self._fuzzy_romaji_map:
+                                    self._fuzzy_romaji_map[rc] = variant
+                                    self._fuzzy_romaji.append(rc)
+
+                for pre in _extract_subtitle_prefixes(raw):
+                    if pre in self._blocklist_norm or pre in self._latin_terms:
+                        continue
+                    if prefix_entry_count.get(pre, 0) > 1:
+                        continue
+                    _merge_seasons(self._prefix_exact, pre, ent_seasons)
+                    if pre not in self._variant_meta and meta_tag:
+                        self._variant_meta[pre] = meta_tag
+                    if not _has_cjk(pre):
+                        pcompact = pre.replace(" ", "")
+                        if len(pcompact) >= 5 and pcompact not in self._prefix_compact:
+                            self._prefix_compact[pcompact] = (pre, None if ent_seasons is None else set(ent_seasons))
                         if self.romaji_equivalence:
-                            rc = _romaji_canonical(variant)
-                            if rc and len(rc) >= 4 and rc not in self._fuzzy_romaji_map:
-                                self._fuzzy_romaji_map[rc] = variant
-                                self._fuzzy_romaji.append(rc)
+                            prc = _romaji_canonical(pre)
+                            if prc and len(prc) >= 4 and prc not in self._prefix_romaji_exact:
+                                self._prefix_romaji_exact[prc] = (pre, None if ent_seasons is None else set(ent_seasons))
 
-            # Index distinctive main-title prefixes before ':' / '~' subtitles for exact segment matching
-            for pre in _extract_subtitle_prefixes(raw):
-                if pre in seen_variants:
-                    continue
-                self._prefix_exact.add(pre)
-                if not _has_cjk(pre):
-                    pcompact = pre.replace(" ", "")
-                    if len(pcompact) >= 5 and pcompact not in self._prefix_compact:
-                        self._prefix_compact[pcompact] = pre
-                    if self.romaji_equivalence:
-                        prc = _romaji_canonical(pre)
-                        if prc and len(prc) >= 4 and prc not in self._prefix_romaji_exact:
-                            self._prefix_romaji_exact[prc] = pre
+        self._latin_terms_list = [(" " + v + " ", v, s) for v, s in self._latin_terms.items()]
+        self._cjk_terms_list = list(self._cjk_terms.items())
+
+    def _season_compatible(self, torrent_season, allowed_seasons):
+        """Return True iff torrent_season is compatible with allowed_seasons under strict_season_match."""
+        if not self.strict_season_match:
+            return True
+        if torrent_season is None or torrent_season <= 1:
+            return True
+        if allowed_seasons is None:
+            return True
+        return torrent_season in allowed_seasons
+
+    def _format_label(self, term, tag=""):
+        meta = self._variant_meta.get(term, "")
+        label = "{0} [{1}]".format(term, tag) if tag else term
+        return "{0} ({1})".format(label, meta) if meta else label
 
     def __bool__(self):
         return bool(
@@ -1392,77 +1600,96 @@ class AniListTitleMatcher(object):
 
     def _compute_match_details(self, torrent_name):
         core_head_norm, core_norm, full_norm, segments = _extract_torrent_surfaces(torrent_name)
+
+        if self._blocklist_norm:
+            for seg in segments:
+                if seg in self._blocklist_norm:
+                    return 0.0, ""
+
+        torrent_season = _extract_season_number_from_torrent(torrent_name)
         core_pad = " " + core_norm + " "
         full_pad = " " + full_norm + " "
 
-        # 1. Exact 100% fast-path checks
-        for term in self._cjk_terms:
-            if term in core_norm or term in full_norm:
-                return 100.0, term
-        if core_head_norm in self._cjk_short:
-            return 100.0, core_head_norm
-        for padded, variant in self._latin_terms:
-            if padded in core_pad or padded in full_pad:
-                return 100.0, variant
-        # Short <=3-char Latin acronyms match ONLY by exact full head/segment equality (never substring)
+        # 1. Exact 100% fast-path checks (season-aligned)
+        for term, seasons in self._cjk_terms_list:
+            if (term in core_norm or term in full_norm) and self._season_compatible(torrent_season, seasons):
+                return 100.0, self._format_label(term)
+        if core_head_norm in self._cjk_short and self._season_compatible(torrent_season, self._cjk_short[core_head_norm]):
+            return 100.0, self._format_label(core_head_norm)
+        for padded, variant, seasons in self._latin_terms_list:
+            if (padded in core_pad or padded in full_pad) and self._season_compatible(torrent_season, seasons):
+                return 100.0, self._format_label(variant)
         for seg in segments:
-            if seg in self._latin_short:
-                return 100.0, seg
-        # Distinctive colon/subtitle main-title prefixes match ONLY by exact head/segment equality
+            if seg in self._latin_short and self._season_compatible(torrent_season, self._latin_short[seg]):
+                return 100.0, self._format_label(seg, "short")
         for seg in segments:
-            if seg in self._prefix_exact:
-                return 100.0, seg + " [prefix]"
+            if seg in self._prefix_exact and self._season_compatible(torrent_season, self._prefix_exact[seg]):
+                return 100.0, self._format_label(seg, "prefix")
         for seg in segments:
             seg_compact = seg.replace(" ", "")
             if seg_compact in self._latin_compact:
-                return 100.0, self._latin_compact[seg_compact]
+                var, seasons = self._latin_compact[seg_compact]
+                if self._season_compatible(torrent_season, seasons):
+                    return 100.0, self._format_label(var, "compact")
             if seg_compact in self._prefix_compact:
-                return 100.0, self._prefix_compact[seg_compact] + " [prefix]"
+                pre, seasons = self._prefix_compact[seg_compact]
+                if self._season_compatible(torrent_season, seasons):
+                    return 100.0, self._format_label(pre, "prefix")
 
-        # If threshold is strictly 100%, stop after exact checks
         if self.threshold_pct >= 100.0:
             return 0.0, ""
 
         best_pct = 0.0
         best_term = ""
 
-        # 2. Romaji-canonical exact & fuzzy checks (handles wo/o, ou/oo/o, uu/u, shi/si, etc.)
+        # 2. Romaji-canonical exact & whole-segment fuzzy checks
         if self.romaji_equivalence and (self._fuzzy_romaji or self._prefix_romaji_exact):
             romaji_segments = [_romaji_canonical(seg) for seg in segments if seg and not _has_cjk(seg)]
             for rseg in romaji_segments:
                 if rseg in self._fuzzy_romaji_map:
-                    return 100.0, self._fuzzy_romaji_map[rseg] + " [romaji]"
+                    orig_var = self._fuzzy_romaji_map[rseg]
+                    if self._season_compatible(torrent_season, self._latin_terms.get(orig_var)):
+                        return 100.0, self._format_label(orig_var, "romaji")
                 if rseg in self._prefix_romaji_exact:
-                    return 100.0, self._prefix_romaji_exact[rseg] + " [prefix-romaji]"
+                    pre, seasons = self._prefix_romaji_exact[rseg]
+                    if self._season_compatible(torrent_season, seasons):
+                        return 100.0, self._format_label(pre, "prefix-romaji")
             for rseg in romaji_segments:
                 if not rseg:
                     continue
                 for rvar in self._fuzzy_romaji:
+                    orig_var = self._fuzzy_romaji_map.get(rvar, rvar)
+                    if not self._season_compatible(torrent_season, self._latin_terms.get(orig_var)):
+                        continue
                     pct = _fuzzy_similarity_pct(rvar, rseg, self.min_ratio)
                     if pct > best_pct:
                         best_pct = pct
-                        best_term = self._fuzzy_romaji_map.get(rvar, rvar)
+                        best_term = self._format_label(orig_var, "fuzzy-romaji")
                         if best_pct >= self.threshold_pct:
                             return best_pct, best_term
 
-        # 3. Direct normalized fuzzy percentage checks (Latin + CJK)
+        # 3. Direct normalized whole-segment fuzzy percentage checks (Latin + CJK)
         for seg in segments:
             if not seg:
                 continue
             if _has_cjk(seg):
                 for cvar in self._fuzzy_cjk:
+                    if not self._season_compatible(torrent_season, self._cjk_terms.get(cvar)):
+                        continue
                     pct = _fuzzy_similarity_pct(cvar, seg, self.min_ratio)
                     if pct > best_pct:
                         best_pct = pct
-                        best_term = cvar
+                        best_term = self._format_label(cvar, "fuzzy-cjk")
                         if best_pct >= self.threshold_pct:
                             return best_pct, best_term
             else:
                 for lvar in self._fuzzy_latin:
+                    if not self._season_compatible(torrent_season, self._latin_terms.get(lvar)):
+                        continue
                     pct = _fuzzy_similarity_pct(lvar, seg, self.min_ratio)
                     if pct > best_pct:
                         best_pct = pct
-                        best_term = lvar
+                        best_term = self._format_label(lvar, "fuzzy")
                         if best_pct >= self.threshold_pct:
                             return best_pct, best_term
 
@@ -1900,7 +2127,7 @@ class nyaasi(object):
                 "AniList matcher ready in %.2fs (load+build total %.2fs): %d raw titles -> %d exact latin, %d romaji, %d CJK terms (threshold=%.1f%%).",
                 time.time() - t_match_start,
                 t_al_load,
-                len(al_titles),
+                len(anilist_matcher.raw_titles),
                 len(anilist_matcher._latin_terms),
                 len(anilist_matcher._fuzzy_romaji),
                 len(anilist_matcher._cjk_terms),

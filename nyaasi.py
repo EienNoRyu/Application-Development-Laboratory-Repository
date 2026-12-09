@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.4
+#VERSION: 3.5
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -117,6 +117,22 @@ ANILIST_CUSTOM_ALIASES = ()
 # Optional blocklist of titles or noisy AniList synonyms to NEVER match when `-al`
 # is passed. Example: ("Some Noisy Synonym", "Unwanted Show")
 ANILIST_BLOCKLIST = ()
+
+# --- Fail-Fast qBittorrent UI Alarm System Settings ---
+
+# When True, any critical problem (Nyaa.si outage/rate-limit, HTML schema change or
+# Cloudflare block, missing AniList auth/cache, AniList API outage with no cache,
+# malformed -f/-t date filter, or unexpected runtime exception) IMMEDIATELY stops
+# fetching and displays a big alarm banner right inside the qBittorrent Search UI.
+ENABLE_UI_ALARM_SYSTEM = True
+
+# When True, also display a prominent advisory banner inside qBittorrent UI during
+# `-al` searches when skipped torrents look like close near-misses (80%..89.9%) or
+# un-added newer seasons of a franchise already in your AniList.
+ENABLE_UNMATCHED_ADVISORY_ALARM = True
+
+# When True, halt all further page fetching immediately upon any critical alarm.
+ALARM_ABORT_ON_CRITICAL = True
 
 # --- AniList OAuth2 & Sync Settings ---
 
@@ -263,7 +279,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.4"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.5"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -929,6 +945,9 @@ def authorize_anilist(client_id, client_secret="", port=ANILIST_REDIRECT_PORT, t
     }
 
 
+_LAST_ANILIST_LOAD_STATUS = {"state": "ok", "message": "", "cache_age_sec": 0}
+
+
 def _load_anilist_titles_for_search():
     """Load AniList titles for configured categories (default: CURRENT + COMPLETED) for a '-al' search.
 
@@ -958,6 +977,7 @@ def _load_anilist_titles_for_search():
         and ANILIST_CACHE_TTL > 0
         and (now - float(cache.get("fetched_at", 0))) < float(ANILIST_CACHE_TTL)
     )
+    _LAST_ANILIST_LOAD_STATUS.update({"state": "ok", "message": "", "cache_age_sec": 0})
     if cache_fresh:
         logger.debug(
             "AniList cache HIT [%s] (%d anime, %d titles, age %.0fs / TTL %ds).",
@@ -1013,15 +1033,20 @@ def _load_anilist_titles_for_search():
             )
             return fresh
         except Exception as exc:
+            _LAST_ANILIST_LOAD_STATUS.update({"state": "api_error", "message": str(exc), "cache_age_sec": int(now - float((cache or {}).get("fetched_at", now)))})
             logger.warning("AniList live refresh failed after %.2fs (%s); checking local cache fallback.", time.time() - t_al, exc)
 
     if cache and isinstance(cache.get("all_titles"), list):
+        if _LAST_ANILIST_LOAD_STATUS.get("state") == "api_error":
+            _LAST_ANILIST_LOAD_STATUS["state"] = "stale_fallback"
         logger.info(
             "Using cached AniList list (%d titles).",
             len(cache["all_titles"]),
         )
         return cache
 
+    if _LAST_ANILIST_LOAD_STATUS.get("state") != "api_error":
+        _LAST_ANILIST_LOAD_STATUS.update({"state": "missing_auth_or_cache", "message": "No AniList authorization or cached title list found."})
     logger.warning(
         "AniList '-al' filter requested, but no authorization or cached list was found. "
         "Run 'python nyaasi.py' once to authorize your AniList account."
@@ -1703,6 +1728,26 @@ class AniListTitleMatcher(object):
 
         return best_pct, best_term
 
+    def detect_season_blocked_franchise(self, torrent_name):
+        """If torrent_name was skipped ONLY because its explicit Season N is not in AniList, return (season, matched_title)."""
+        if not self.strict_season_match or not torrent_name:
+            return None, ""
+        t_season = _extract_season_number_from_torrent(torrent_name)
+        if not t_season or t_season <= 1:
+            return None, ""
+        core_head_norm, core_norm, full_norm, segments = _extract_torrent_surfaces(torrent_name)
+        core_pad = " " + core_norm + " "
+        full_pad = " " + full_norm + " "
+        for padded, variant, seasons in self._latin_terms_list:
+            if (padded in core_pad or padded in full_pad) and seasons is not None and t_season not in seasons:
+                return t_season, variant
+        for seg in segments:
+            if seg in self._prefix_exact:
+                seasons = self._prefix_exact[seg]
+                if seasons is not None and t_season not in seasons:
+                    return t_season, seg
+        return None, ""
+
     def matches(self, torrent_name):
         """Return True iff torrent_name matches at least one AniList title at >= threshold_pct."""
         return self.match_score(torrent_name) >= self.threshold_pct
@@ -1938,6 +1983,54 @@ def parse_search_filters(text):
     return clean, None, None
 
 
+_RAW_DATE_FLAG_RE = re.compile(r'(?:^|\s)(-[ft])(?:\s+(\S+))?', re.IGNORECASE)
+
+
+def _find_invalid_date_tokens(text):
+    """Return list of malformed '-f' / '-t' date arguments in text (empty list if all valid)."""
+    if not text:
+        return []
+    bad = []
+    f_match = _F_RE.search(text)
+    t_match = _T_RE.search(text)
+    f_tok = _read_token(f_match) if f_match else None
+    t_tok = _read_token(t_match) if t_match else None
+    if f_match and f_tok is None:
+        bad.append(f_match.group(0).strip())
+    if t_match and t_tok is None:
+        bad.append(t_match.group(0).strip())
+    # Also catch '-f notadate' or bare '-f' that _F_RE/_T_RE did not even match
+    stripped = text
+    for m in sorted([m for m in (f_match, t_match) if m], key=lambda m: m.start(), reverse=True):
+        stripped = stripped[:m.start()] + " " + stripped[m.end():]
+    for m in _RAW_DATE_FLAG_RE.finditer(stripped):
+        flag = m.group(1)
+        arg = m.group(2) or "<missing>"
+        bad.append("{0} {1}".format(flag, arg))
+    return bad
+
+
+def _detect_nyaa_html_anomaly(html_text, parsed_hits):
+    """Detect Nyaa.si Cloudflare blocks, rate-limit pages, or HTML schema changes.
+
+    Returns (alarm_code, detail_message) if an anomaly is detected, else (None, None).
+    """
+    if parsed_hits:
+        return None, None
+    if not html_text or not str(html_text).strip():
+        return "NYAA_OUTAGE_OR_RATELIMIT", "Nyaa.si returned an empty HTTP response."
+    low = str(html_text).lower()
+    if "no results found" in low or "no torrents" in low:
+        return None, None
+    if ("cloudflare" in low and ("just a moment" in low or "cf-browser-verification" in low or "attention required" in low)) or "429 too many requests" in low or "rate limit" in low:
+        return "NYAA_OUTAGE_OR_RATELIMIT", "Nyaa.si returned a rate-limit or Cloudflare/anti-bot challenge page."
+    if len(low) > 1500 and "torrent-list" not in low:
+        return "NYAA_HTML_SCHEMA_CHANGED", "Nyaa.si returned non-empty HTML without expected 'torrent-list' table (site redesign or proxy/ISP block page)."
+    if len(low) > 2500 and "torrent-list" in low and "/view/" in low:
+        return "NYAA_HTML_SCHEMA_CHANGED", "Nyaa.si HTML contains '/view/' links but NyaasiParser extracted 0 rows (HTML structure changed)."
+    return None, None
+
+
 def _spawn(fn, *args):
     """Run fn(*args) on a daemon thread; returns a callable that waits for and returns the result.
 
@@ -2118,8 +2211,79 @@ class nyaasi(object):
             pass
         return hits
 
+    def _emit_ui_alarm(self, code, headline, action, critical=True, desc_url=None):
+        """Emit a high-visibility alarm or advisory banner directly inside qBittorrent's Search UI."""
+        if not ENABLE_UI_ALARM_SYSTEM:
+            return
+        now_ts = int(time.time())
+        if self.show_nyaa_utc_time:
+            try:
+                now_ts = now_ts - time.localtime(now_ts).tm_gmtoff
+            except (AttributeError, OverflowError, OSError, ValueError):
+                pass
+        safe_code = str(code).replace("|", " ").strip()
+        safe_head = str(headline).replace("|", " ").strip()
+        safe_act = str(action).replace("|", " ").strip()
+        ref_url = desc_url or self.url
+        if critical:
+            logger.critical("UI ALARM [%s] (FETCH STOPPED): %s | ACTION: %s", safe_code, safe_head, safe_act)
+            rows = [
+                {
+                    "link": ref_url + "#alarm-" + safe_code.lower(),
+                    "name": "!!! [NYAASI ALARM - {0} - FETCH STOPPED] {1}".format(safe_code, safe_head),
+                    "size": "0 B",
+                    "seeds": 999999,
+                    "leech": 0,
+                    "engine_url": self.url,
+                    "desc_link": ref_url,
+                    "pub_date": now_ts,
+                },
+                {
+                    "link": ref_url + "#action-" + safe_code.lower(),
+                    "name": "!!! [ACTION REQUIRED - {0}] {1}".format(safe_code, safe_act),
+                    "size": "0 B",
+                    "seeds": 999998,
+                    "leech": 0,
+                    "engine_url": self.url,
+                    "desc_link": ref_url,
+                    "pub_date": now_ts,
+                },
+            ]
+        else:
+            logger.warning("UI ADVISORY [%s]: %s | ACTION: %s", safe_code, safe_head, safe_act)
+            rows = [
+                {
+                    "link": ref_url + "#advisory-" + safe_code.lower(),
+                    "name": "!!! [NYAASI ADVISORY - {0}] {1} | {2}".format(safe_code, safe_head, safe_act),
+                    "size": "0 B",
+                    "seeds": 999990,
+                    "leech": 0,
+                    "engine_url": self.url,
+                    "desc_link": ref_url,
+                    "pub_date": now_ts,
+                }
+            ]
+        for row in rows:
+            try:
+                prettyPrinter(row)
+            except Exception as exc:
+                logger.error("Failed to emit UI alarm row [%s]: %s", safe_code, exc)
+
     def search(self, what, cat='all'):
-        """Retrieve and parse engine search results by category and query."""
+        """Retrieve and parse engine search results with Fail-Fast UI Alarm protection."""
+        try:
+            self._search_impl(what, cat=cat)
+        except Exception as exc:
+            logger.exception("Unhandled runtime exception in nyaasi.search(): %s", exc)
+            self._emit_ui_alarm(
+                "UNEXPECTED_RUNTIME_EXCEPTION",
+                "Plugin encountered an unexpected error ({0}: {1}) and stopped fetching.".format(type(exc).__name__, str(exc)),
+                "Open nyaasi_plugin.log for the full stack trace and report it on GitHub Issues.",
+                critical=True,
+            )
+
+    def _search_impl(self, what, cat='all'):
+        """Internal implementation of search() wrapped by Fail-Fast UI Alarm protection."""
         logger.debug("Initializing lookup profile. Arguments - query content: '%s', target category: '%s' | log_level=%s",
                      what, cat, logging.getLevelName(logger.level))
         t_start = time.time()
@@ -2133,6 +2297,19 @@ class nyaasi(object):
 
         unquoted_what = urlparse.unquote(what.replace('+', ' '))
         without_al, use_anilist = parse_anilist_flag(unquoted_what)
+
+        # ALARM 5: Fail-fast on malformed -f / -t date tokens BEFORE fetching anything
+        bad_dates = _find_invalid_date_tokens(without_al)
+        if bad_dates:
+            self._emit_ui_alarm(
+                "INVALID_DATE_FILTER",
+                "Invalid date filter token(s) detected: {0}. Fetch stopped to prevent unfiltered results.".format(", ".join(bad_dates)),
+                "Use DD-MM-YYYY or YYYY-MM-DD (optional HH:MM), e.g. -f 06-12-2026 -t 05-12-2026.",
+                critical=True,
+            )
+            if ALARM_ABORT_ON_CRITICAL:
+                return
+
         query_processed, min_ts, max_ts = parse_search_filters(without_al)
         logger.debug("Clean query: '%s' | UTC epoch window: min=%s max=%s | AniList filter: %s",
                      query_processed, min_ts, max_ts, use_anilist)
@@ -2154,9 +2331,36 @@ class nyaasi(object):
                 len(anilist_matcher._cjk_terms),
                 anilist_matcher.threshold_pct,
             )
+            al_state = _LAST_ANILIST_LOAD_STATUS.get("state", "ok")
+            al_msg = _LAST_ANILIST_LOAD_STATUS.get("message", "")
+            # ALARM 1 & 2: AniList API failure or missing auth/cache
             if not anilist_matcher:
-                logger.info("AniList '-al' filter active with 0 titles; returning no results.")
+                if al_state == "api_error":
+                    self._emit_ui_alarm(
+                        "ANILIST_API_OUTAGE_OR_RATELIMIT",
+                        "AniList API failed ({0}) and no local cache is available. Fetch stopped.".format(al_msg or "unreachable"),
+                        "Check your internet/AniList status, or run 'python nyaasi.py --reauth' if your token expired.",
+                        critical=True,
+                        desc_url="https://anilist.co",
+                    )
+                else:
+                    self._emit_ui_alarm(
+                        "ANILIST_AUTH_OR_CACHE_MISSING",
+                        "'-al' filter requested but 0 AniList titles are loaded (missing auth or empty cache). Fetch stopped.",
+                        "Run 'python nyaasi.py' once in terminal to authorize AniList and sync your list.",
+                        critical=True,
+                        desc_url="https://anilist.co",
+                    )
                 return
+            elif al_state == "stale_fallback":
+                age_h = round(_LAST_ANILIST_LOAD_STATUS.get("cache_age_sec", 0) / 3600.0, 1)
+                self._emit_ui_alarm(
+                    "ANILIST_API_OUTAGE_OR_RATELIMIT",
+                    "AniList live refresh failed ({0}); continuing with stale local cache (~{1}h old).".format(al_msg or "API error", age_h),
+                    "Newly added AniList shows may be missing until AniList recovers or you re-run 'python nyaasi.py'.",
+                    critical=False,
+                    desc_url="https://anilist.co",
+                )
 
         if query_processed:
             query = urlparse.quote_plus(query_processed)
@@ -2170,34 +2374,55 @@ class nyaasi(object):
         page_cache = {}
         out_lock = threading.Lock()
         seen = set()
+        abort_event = threading.Event()
+        alarm_emitted = {"done": False}
+        advisory_near_misses = []
+        advisory_new_seasons = {}
         state = {'shown': 0, 'pipe_closed': False}
+
+        def trigger_critical_alarm(code, headline, action, desc_url=None):
+            with out_lock:
+                if alarm_emitted["done"]:
+                    return
+                alarm_emitted["done"] = True
+            if ALARM_ABORT_ON_CRITICAL:
+                abort_event.set()
+            self._emit_ui_alarm(code, headline, action, critical=True, desc_url=desc_url)
 
         def deliver(each, real_ts):
             """Print one result (once). Works on a copy so the cached page keeps its real timestamp."""
-            if state['pipe_closed']:
+            if state['pipe_closed'] or abort_event.is_set():
                 return
             key = each.get('desc_link')
             with out_lock:
-                if key in seen or state['pipe_closed']:
+                if key in seen or state['pipe_closed'] or abort_event.is_set():
                     return
             if anilist_matcher is not None:
                 t_name = each.get('name', '')
                 score, matched_term = anilist_matcher.match_details(t_name)
                 if score < anilist_matcher.threshold_pct:
                     logger.debug("AniList SKIP (%.1f%% < %.1f%%): %s", score, anilist_matcher.threshold_pct, t_name)
+                    if ENABLE_UNMATCHED_ADVISORY_ALARM:
+                        if 80.0 <= score < anilist_matcher.threshold_pct:
+                            with out_lock:
+                                if len(advisory_near_misses) < 5:
+                                    advisory_near_misses.append((score, t_name, matched_term))
+                        else:
+                            blk_s, blk_title = anilist_matcher.detect_season_blocked_franchise(t_name)
+                            if blk_s is not None and blk_title:
+                                with out_lock:
+                                    advisory_new_seasons.setdefault((blk_title, blk_s), t_name)
                     with out_lock:
                         seen.add(key)
                     return
                 logger.debug("AniList MATCH (%.1f%% via '%s'): %s", score, matched_term, t_name)
             with out_lock:
-                if key in seen or state['pipe_closed']:
+                if key in seen or state['pipe_closed'] or abort_event.is_set():
                     return
                 seen.add(key)
                 item = dict(each)
                 if real_ts > 0:
                     item['pub_date'] = real_ts
-                    # qBittorrent shows 'pub_date' in local time; Nyaa.si shows UTC.
-                    # Subtract the local UTC offset so the column reads exactly like nyaa.si.
                     if self.show_nyaa_utc_time:
                         try:
                             item['pub_date'] = real_ts - time.localtime(real_ts).tm_gmtoff
@@ -2229,7 +2454,11 @@ class nyaasi(object):
 
         def emit(hits):
             """Print every in-range result of a page the moment it arrives, whatever order pages finish in."""
+            if abort_event.is_set():
+                return
             for each in hits:
+                if abort_event.is_set():
+                    break
                 try:
                     real_ts = int(each.get('pub_date', -1))
                 except (ValueError, TypeError):
@@ -2238,11 +2467,16 @@ class nyaasi(object):
                     deliver(each, real_ts)
 
         def get_page(page_num, attempts):
-            """Fetch + parse a page (cached). Returns a hit list, or None if every attempt failed."""
+            """Fetch + parse a page (cached). Triggers critical UI alarm on outage/rate-limit/schema change."""
+            if abort_event.is_set():
+                return None
             if page_num in page_cache:
                 return page_cache[page_num]
             target = url + "&p={}".format(page_num)
+            last_err = ""
             for attempt in range(1, attempts + 1):
+                if abort_event.is_set():
+                    return None
                 t_req = time.time()
                 try:
                     res = retrieve_url(target)
@@ -2250,15 +2484,35 @@ class nyaasi(object):
                     req_times.append(req_elapsed)
                 except Exception as e:
                     res = None
-                    logger.warning("Fetch of page %d failed (attempt %d/%d): %s", page_num, attempt, attempts, str(e))
-                if res:
+                    last_err = str(e)
+                    logger.warning("Fetch of page %d failed (attempt %d/%d): %s", page_num, attempt, attempts, last_err)
+                if res is not None:
                     hits = self._parse_page(res)
+                    # ALARM 3 & 4: Detect Cloudflare/rate-limit page or Nyaa.si HTML schema redesign
+                    anom_code, anom_msg = _detect_nyaa_html_anomaly(res, hits)
+                    if anom_code:
+                        act = (
+                            "Wait 30-60s, lower PARALLEL_FETCHES in nyaasi.py, or verify Nyaa.si in your browser."
+                            if anom_code == "NYAA_OUTAGE_OR_RATELIMIT"
+                            else "Nyaa.si changed its HTML layout or ISP/proxy injected a block page; check nyaasi_plugin.log and update nyaasi.py."
+                        )
+                        trigger_critical_alarm(anom_code, anom_msg, act, desc_url=target)
+                        return None
                     logger.debug("Fetched page %d in %.2fs (%d entries).", page_num, req_elapsed, len(hits))
                     page_cache[page_num] = hits
                     emit(hits)
                     return hits
                 if attempt < attempts:
                     time.sleep(0.5 * attempt)
+            if attempts >= self.fetch_retries:
+                trigger_critical_alarm(
+                    "NYAA_OUTAGE_OR_RATELIMIT",
+                    "Nyaa.si page {0} failed after {1} attempts ({2}). Fetch stopped to prevent incomplete results.".format(
+                        page_num, attempts, last_err or "HTTP/network error"
+                    ),
+                    "Check internet/DPI bypass/Nyaa.si status or lower PARALLEL_FETCHES in nyaasi.py.",
+                    desc_url=target,
+                )
             return None
 
         workers = max(1, int(self.parallel_fetches))
@@ -2266,6 +2520,8 @@ class nyaasi(object):
 
         def request(page_num):
             """Start (or reuse) a background download of a page. One download per page, ever."""
+            if abort_event.is_set():
+                return lambda: None
             if page_num not in futures:
                 futures[page_num] = _spawn(get_page, page_num, 1)
             return futures[page_num]
@@ -2287,14 +2543,15 @@ class nyaasi(object):
             return min(stamps) if stamps else None
 
         def scan(pages):
-            """Download pages in parallel but judge them in page order, stopping at the first page that is
-            not entirely newer than max_ts. Slow pages after that point are never waited for.
-            Returns (highest page verified 'all newer', first page that is not, or None)."""
             pages = [p for p in pages if 1 <= p <= self.max_pages]
             for p in pages:
+                if abort_event.is_set():
+                    return None, None
                 request(p)
             last_newer = None
             for p in pages:
+                if abort_event.is_set():
+                    return last_newer, None
                 oldest = oldest_of(futures[p]())
                 if oldest is not None and oldest > max_ts:
                     last_newer = p
@@ -2303,16 +2560,9 @@ class nyaasi(object):
             return last_newer, None
 
         def find_start_page():
-            """Find the first page that can contain items at or before max_ts, in as few round trips as possible.
-
-            Results are newest-first. Round 1 downloads pages 1..N at once; those pages are cached, so they
-            double as the actual results when your date range lives there (the common case: ONE round trip).
-            Only if every one of them is newer than the range do we leap ahead (2N, 4N, ...) and bisect in
-            parallel. A failed/unknown probe counts as 'not newer', which can only make the start earlier.
-            """
-            if max_ts is None:
+            if max_ts is None or abort_event.is_set():
                 return 1
-            newer, hi = 0, None            # newer: last page verified to hold ONLY items newer than max_ts
+            newer, hi = 0, None
 
             def stamps_of(page_num):
                 out = []
@@ -2326,7 +2576,6 @@ class nyaasi(object):
                 return out
 
             def estimate_page():
-                """Guess which page holds max_ts from the upload rate seen on the pages already fetched."""
                 top, bottom = stamps_of(1), stamps_of(newer)
                 if not top or not bottom or max(top) <= min(bottom):
                     return None
@@ -2335,7 +2584,7 @@ class nyaasi(object):
 
             wave = list(range(1, workers + 1))
             estimated = False
-            while wave:
+            while wave and not abort_event.is_set():
                 wave = [p for p in wave if p <= self.max_pages]
                 if not wave:
                     break
@@ -2346,17 +2595,16 @@ class nyaasi(object):
                     hi = first_not_newer
                     break
                 if not estimated:
-                    # one parallel wave centred on the estimated position of the date range
                     estimated = True
                     est = estimate_page()
                     if est:
                         start = max(newer + 1, est - workers // 2)
                         wave = list(range(start, start + workers))
                         continue
-                wave = [newer * 2, newer * 4, newer * 8, newer * 16]    # leap ahead
+                wave = [newer * 2, newer * 4, newer * 8, newer * 16]
             if hi is None:
                 return newer + 1
-            while hi - newer > 1:           # parallel k-ary bisect inside (newer, hi)
+            while hi - newer > 1 and not abort_event.is_set():
                 gap = hi - newer - 1
                 k = min(gap, max(1, workers - 1))
                 picks = sorted({newer + (j * (gap + 1)) // (k + 1) for j in range(1, k + 1)} - {newer, hi})
@@ -2379,24 +2627,29 @@ class nyaasi(object):
         next_submit = first_page
         next_process = first_page
 
-        # Sliding window: keep several pages downloading ahead while earlier ones are
-        # parsed and printed, so results appear as soon as the first page is available.
-        while not stop_searching and next_process <= self.max_pages:
-            while len(pending) < workers and next_submit <= self.max_pages:
-                # speculative look-ahead pages try once; the page we actually need gets full retries below
+        while not stop_searching and not abort_event.is_set() and next_process <= self.max_pages:
+            while len(pending) < workers and next_submit <= self.max_pages and not abort_event.is_set():
                 pending[next_submit] = request(next_submit)
                 next_submit += 1
 
             p_num = next_process
             hits = pending.pop(p_num)()
-            if hits is None:
+            if hits is None and not abort_event.is_set():
                 hits = get_page(p_num, self.fetch_retries)
             if hits is None:
-                logger.warning("Page %d could not be retrieved after %d attempts; results may be incomplete.", p_num, self.fetch_retries)
+                if not abort_event.is_set():
+                    trigger_critical_alarm(
+                        "NYAA_OUTAGE_OR_RATELIMIT",
+                        "Page {0} could not be retrieved after {1} attempts. Fetch stopped.".format(p_num, self.fetch_retries),
+                        "Check Nyaa.si availability or lower PARALLEL_FETCHES in nyaasi.py.",
+                        desc_url=url + "&p={0}".format(p_num),
+                    )
                 break
 
             logger.debug("Processing %d entries from page %d", len(hits), p_num)
             for each in hits:
+                if abort_event.is_set():
+                    break
                 try:
                     real_ts = int(each.get('pub_date', -1))
                 except (ValueError, TypeError):
@@ -2412,19 +2665,40 @@ class nyaasi(object):
 
                 deliver(each, real_ts)
 
-            if stop_searching:
+            if stop_searching or abort_event.is_set():
                 break
             if len(hits) < 75:
                 logger.debug("Page %d returned %d entries (<75): last page.", p_num, len(hits))
                 break
             next_process += 1
 
+        # ALARM 6 (Advisory): Surface any close near-misses (80%..89.9%) or un-added franchise seasons
+        if ENABLE_UNMATCHED_ADVISORY_ALARM and not abort_event.is_set() and anilist_matcher is not None:
+            if advisory_near_misses:
+                sample = "; ".join("{0} ({1:.0f}% vs {2})".format(nm[:45], sc, trm[:30]) for sc, nm, trm in advisory_near_misses[:3])
+                self._emit_ui_alarm(
+                    "UNMATCHED_NEAR_MISS",
+                    "{0} skipped release(s) scored 80%-89.9%: {1}".format(len(advisory_near_misses), sample),
+                    "If one is your show, add it to ANILIST_CUSTOM_ALIASES in nyaasi.py.",
+                    critical=False,
+                )
+            if advisory_new_seasons:
+                sample_ns = ", ".join("{0} S{1:02d}".format(bt, bs) for (bt, bs) in sorted(advisory_new_seasons.keys())[:4])
+                self._emit_ui_alarm(
+                    "NEW_SEASON_NOT_IN_ANILIST",
+                    "Skipped {0} franchise season(s) not on your AniList ({1}).".format(len(advisory_new_seasons), sample_ns),
+                    "Add those season(s) to AniList (CURRENT/PLANNING) to include them automatically.",
+                    critical=False,
+                    desc_url="https://anilist.co",
+                )
+
         total = time.time() - t_start
         reqs = list(req_times)
-        logger.info("Search done in %.2fs | al_load %.2fs | seek %.2fs | first result at %s | %d results | al=%s | q='%s' | %d requests, avg %.2fs, slowest %.2fs",
+        logger.info("Search done in %.2fs | al_load %.2fs | seek %.2fs | first result at %s | %d results | al=%s | aborted=%s | q='%s' | %d requests, avg %.2fs, slowest %.2fs",
                     total, t_al_load, t_seek,
                     ("%.2fs" % first_result[0]) if first_result else "n/a",
                     state['shown'], "ON" if use_anilist else "OFF",
+                    "YES" if abort_event.is_set() else "NO",
                     query_processed if query_processed else "<DEFAULT>",
                     len(reqs),
                     (sum(reqs) / len(reqs)) if reqs else 0.0,

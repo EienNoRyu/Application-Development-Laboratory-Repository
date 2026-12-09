@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.0
+#VERSION: 3.1
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -72,7 +72,7 @@ DEFAULT_QUERY = "erai-raws | subsplease | toonshub | varyg 1080p"
 #   "ERROR"    (40) = Non-fatal errors (failed API calls, parser/emission failures)
 #   "CRITICAL" (50) = Fatal errors only
 #   "OFF"           = Disable file logging completely
-LOG_LEVEL = "TRACE"
+LOG_LEVEL = "DEBUG"
 
 # Rotating log file size limit (bytes) and backup file count for nyaasi_plugin.log
 LOG_MAX_BYTES = 10 * 1024 * 1024
@@ -90,7 +90,7 @@ LOG_BACKUP_COUNT = 3
 #   "PAUSED"    = Paused
 #   "PLANNING"  = Plan to Watch
 #   "DROPPED"   = Dropped
-ANILIST_STATUSES = ("CURRENT", "COMPLETED", "PLANNING")
+ANILIST_STATUSES = ("CURRENT", "COMPLETED")
 
 # Minimum title similarity percentage (0 to 100) required for a Nyaa.si torrent
 # to match an AniList title when `-al` is passed.
@@ -249,7 +249,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.0"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.1"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -1231,13 +1231,65 @@ def _fuzzy_similarity_pct(target, candidate, min_ratio):
     return best * 100.0
 
 
+_SUBTITLE_SPLIT_RE = re.compile(r'\s*[:\uff1a]\s*|\s+[~\uff5e]\s+')
+
+
+def _is_valid_short_latin_term(variant):
+    """Return True iff a <=3-char Latin/digit variant is a safe short title/acronym.
+
+    Rejects pure-numeric fragments (e.g. '2', '3' from malformed comma-split AniList
+    synonyms such as CØDE:BREAKER OVA) and single-character Latin tokens that cause
+    false-positive collisions.
+    """
+    if not variant:
+        return False
+    compact = variant.replace(" ", "")
+    if len(compact) < 2:
+        return False
+    if compact.isdigit():
+        return False
+    return True
+
+
+def _extract_subtitle_prefixes(raw_title):
+    """Extract a distinctive main-title prefix before a subtitle delimiter (':' / '~').
+
+    Handles releases that omit long light-novel subtitles (e.g. AniList:
+    'Magic Repo Man: Dumped by My Party, ...' vs Nyaa.si: '[ToonsHub] Magic Repo Man S01E10 ...').
+    Only extracts prefixes that are sufficiently distinctive to avoid generic collisions,
+    and these prefixes are matched strictly by exact segment equality (never loose substring).
+    """
+    if not raw_title:
+        return []
+    parts = _SUBTITLE_SPLIT_RE.split(str(raw_title).strip(), maxsplit=1)
+    if len(parts) != 2:
+        return []
+    left, right = parts[0].strip(), parts[1].strip()
+    if not left or not right:
+        return []
+    pre_norm = _normalize_title_text(left)
+    if not pre_norm:
+        return []
+    if _has_cjk(pre_norm):
+        return [pre_norm] if len(pre_norm) >= 4 else []
+    compact = pre_norm.replace(" ", "")
+    if compact.isdigit():
+        return []
+    words = pre_norm.split()
+    if (len(words) >= 2 and len(pre_norm) >= 10) or len(pre_norm) >= 12:
+        return [pre_norm]
+    return []
+
+
 class AniListTitleMatcher(object):
     """Matches Nyaa.si torrent names against configured AniList anime titles.
 
-    Supports both 100% exact normalized matches and configurable fuzzy percentage matches
-    (controlled by ANILIST_MATCH_THRESHOLD and ANILIST_ROMAJI_EQUIVALENCE in USER SETTINGS).
-    Uses O(1) space-padded boundary matching and thread-safe memoization so large
-    Currently Watching + Completed lists (thousands of titles) build and match rapidly.
+    Supports 100% exact normalized matches, safe main-title subtitle prefix matches
+    (exact segment equality), romaji-equivalence matching, and configurable fuzzy
+    percentage matches (controlled by ANILIST_MATCH_THRESHOLD and
+    ANILIST_ROMAJI_EQUIVALENCE in USER SETTINGS).
+    Uses O(1) boundary/set lookups and thread-safe memoization so large lists
+    (thousands of titles) build and match rapidly.
     """
 
     def __init__(self, titles, threshold_pct=None, romaji_equivalence=None):
@@ -1254,15 +1306,18 @@ class AniListTitleMatcher(object):
             ANILIST_ROMAJI_EQUIVALENCE if romaji_equivalence is None else bool(romaji_equivalence)
         )
 
-        self._cjk_short = []         # 1-char CJK titles (exact core_head only)
-        self._cjk_terms = []         # >=2-char CJK titles
-        self._latin_short = []       # <=3-char space-padded Latin/digit terms (core_head only)
-        self._latin_terms = []       # >=4-char space-padded Latin/digit terms (word-boundary exact)
-        self._latin_compact = set()  # >=5-char space-collapsed exact forms (e.g. dandadan <-> dan da dan)
-        self._fuzzy_latin = []       # >=4-char normalized Latin variants for % similarity
-        self._fuzzy_romaji = []      # romaji-canonical variants (deduplicated)
-        self._fuzzy_romaji_set = set()
-        self._fuzzy_cjk = []         # >=3-char CJK variants for % similarity
+        self._cjk_short = set()          # 1-char CJK titles (exact core_head only)
+        self._cjk_terms = []             # >=2-char CJK titles
+        self._latin_short = set()        # safe 2-3 char Latin/alnum acronyms (exact head/segment only)
+        self._latin_terms = []           # >=4-char (padded, raw_variant) tuples (word-boundary exact)
+        self._latin_compact = {}         # >=5-char space-collapsed exact forms -> variant
+        self._prefix_exact = set()       # distinctive colon/subtitle main-title prefixes (exact head/segment only)
+        self._prefix_compact = {}        # space-collapsed distinctive prefixes -> prefix
+        self._prefix_romaji_exact = {}   # romaji-canonical distinctive prefixes -> prefix
+        self._fuzzy_latin = []           # >=4-char normalized Latin variants for % similarity
+        self._fuzzy_romaji = []          # romaji-canonical variants (deduplicated)
+        self._fuzzy_romaji_map = {}      # romaji-canonical -> original normalized variant
+        self._fuzzy_cjk = []             # >=3-char CJK variants for % similarity
 
         seen_variants = set()
         for raw in self.raw_titles:
@@ -1272,83 +1327,113 @@ class AniListTitleMatcher(object):
                 seen_variants.add(variant)
                 if _has_cjk(variant):
                     if len(variant) <= 1:
-                        self._cjk_short.append(variant)
+                        self._cjk_short.add(variant)
                     else:
                         self._cjk_terms.append(variant)
                         if len(variant) >= 3:
                             self._fuzzy_cjk.append(variant)
                 else:
-                    padded = " " + variant + " "
                     if len(variant) <= 3:
-                        self._latin_short.append(padded)
+                        if _is_valid_short_latin_term(variant):
+                            self._latin_short.add(variant)
                     else:
-                        self._latin_terms.append(padded)
+                        padded = " " + variant + " "
+                        self._latin_terms.append((padded, variant))
                         self._fuzzy_latin.append(variant)
                         compact = variant.replace(" ", "")
-                        if len(compact) >= 5:
-                            self._latin_compact.add(compact)
+                        if len(compact) >= 5 and compact not in self._latin_compact:
+                            self._latin_compact[compact] = variant
                         if self.romaji_equivalence:
                             rc = _romaji_canonical(variant)
-                            if rc and len(rc) >= 4 and rc not in self._fuzzy_romaji_set:
-                                self._fuzzy_romaji_set.add(rc)
+                            if rc and len(rc) >= 4 and rc not in self._fuzzy_romaji_map:
+                                self._fuzzy_romaji_map[rc] = variant
                                 self._fuzzy_romaji.append(rc)
 
+            # Index distinctive main-title prefixes before ':' / '~' subtitles for exact segment matching
+            for pre in _extract_subtitle_prefixes(raw):
+                if pre in seen_variants:
+                    continue
+                self._prefix_exact.add(pre)
+                if not _has_cjk(pre):
+                    pcompact = pre.replace(" ", "")
+                    if len(pcompact) >= 5 and pcompact not in self._prefix_compact:
+                        self._prefix_compact[pcompact] = pre
+                    if self.romaji_equivalence:
+                        prc = _romaji_canonical(pre)
+                        if prc and len(prc) >= 4 and prc not in self._prefix_romaji_exact:
+                            self._prefix_romaji_exact[prc] = pre
+
     def __bool__(self):
-        return bool(self._cjk_short or self._cjk_terms or self._latin_short or self._latin_terms)
+        return bool(
+            self._cjk_short or self._cjk_terms or self._latin_short
+            or self._latin_terms or self._prefix_exact
+        )
 
     __nonzero__ = __bool__
 
-    def match_score(self, torrent_name):
-        """Return best match percentage (0.0 to 100.0) for torrent_name against AniList titles."""
+    def match_details(self, torrent_name):
+        """Return (score_pct, matched_term) for torrent_name against AniList titles."""
         if not self or not torrent_name:
-            return 0.0
+            return 0.0, ""
 
         with self._cache_lock:
             cached = self._score_cache.get(torrent_name)
         if cached is not None:
             return cached
 
-        score = self._compute_match_score(torrent_name)
+        result = self._compute_match_details(torrent_name)
         with self._cache_lock:
-            self._score_cache[torrent_name] = score
-        return score
+            self._score_cache[torrent_name] = result
+        return result
 
-    def _compute_match_score(self, torrent_name):
+    def match_score(self, torrent_name):
+        """Return best match percentage (0.0 to 100.0) for torrent_name against AniList titles."""
+        return self.match_details(torrent_name)[0]
+
+    def _compute_match_details(self, torrent_name):
         core_head_norm, core_norm, full_norm, segments = _extract_torrent_surfaces(torrent_name)
-        core_head_pad = " " + core_head_norm + " "
         core_pad = " " + core_norm + " "
         full_pad = " " + full_norm + " "
 
         # 1. Exact 100% fast-path checks
         for term in self._cjk_terms:
             if term in core_norm or term in full_norm:
-                return 100.0
-        for term in self._cjk_short:
-            if term == core_head_norm:
-                return 100.0
-        for padded in self._latin_terms:
+                return 100.0, term
+        if core_head_norm in self._cjk_short:
+            return 100.0, core_head_norm
+        for padded, variant in self._latin_terms:
             if padded in core_pad or padded in full_pad:
-                return 100.0
-        for padded in self._latin_short:
-            if padded in core_head_pad:
-                return 100.0
+                return 100.0, variant
+        # Short <=3-char Latin acronyms match ONLY by exact full head/segment equality (never substring)
+        for seg in segments:
+            if seg in self._latin_short:
+                return 100.0, seg
+        # Distinctive colon/subtitle main-title prefixes match ONLY by exact head/segment equality
+        for seg in segments:
+            if seg in self._prefix_exact:
+                return 100.0, seg + " [prefix]"
         for seg in segments:
             seg_compact = seg.replace(" ", "")
             if seg_compact in self._latin_compact:
-                return 100.0
+                return 100.0, self._latin_compact[seg_compact]
+            if seg_compact in self._prefix_compact:
+                return 100.0, self._prefix_compact[seg_compact] + " [prefix]"
 
         # If threshold is strictly 100%, stop after exact checks
         if self.threshold_pct >= 100.0:
-            return 0.0
+            return 0.0, ""
 
         best_pct = 0.0
+        best_term = ""
 
         # 2. Romaji-canonical exact & fuzzy checks (handles wo/o, ou/oo/o, uu/u, shi/si, etc.)
-        if self.romaji_equivalence and self._fuzzy_romaji:
+        if self.romaji_equivalence and (self._fuzzy_romaji or self._prefix_romaji_exact):
             romaji_segments = [_romaji_canonical(seg) for seg in segments if seg and not _has_cjk(seg)]
             for rseg in romaji_segments:
-                if rseg in self._fuzzy_romaji_set:
-                    return 100.0
+                if rseg in self._fuzzy_romaji_map:
+                    return 100.0, self._fuzzy_romaji_map[rseg] + " [romaji]"
+                if rseg in self._prefix_romaji_exact:
+                    return 100.0, self._prefix_romaji_exact[rseg] + " [prefix-romaji]"
             for rseg in romaji_segments:
                 if not rseg:
                     continue
@@ -1356,8 +1441,9 @@ class AniListTitleMatcher(object):
                     pct = _fuzzy_similarity_pct(rvar, rseg, self.min_ratio)
                     if pct > best_pct:
                         best_pct = pct
+                        best_term = self._fuzzy_romaji_map.get(rvar, rvar)
                         if best_pct >= self.threshold_pct:
-                            return best_pct
+                            return best_pct, best_term
 
         # 3. Direct normalized fuzzy percentage checks (Latin + CJK)
         for seg in segments:
@@ -1368,17 +1454,19 @@ class AniListTitleMatcher(object):
                     pct = _fuzzy_similarity_pct(cvar, seg, self.min_ratio)
                     if pct > best_pct:
                         best_pct = pct
+                        best_term = cvar
                         if best_pct >= self.threshold_pct:
-                            return best_pct
+                            return best_pct, best_term
             else:
                 for lvar in self._fuzzy_latin:
                     pct = _fuzzy_similarity_pct(lvar, seg, self.min_ratio)
                     if pct > best_pct:
                         best_pct = pct
+                        best_term = lvar
                         if best_pct >= self.threshold_pct:
-                            return best_pct
+                            return best_pct, best_term
 
-        return best_pct
+        return best_pct, best_term
 
     def matches(self, torrent_name):
         """Return True iff torrent_name matches at least one AniList title at >= threshold_pct."""
@@ -1846,13 +1934,13 @@ class nyaasi(object):
                     return
             if anilist_matcher is not None:
                 t_name = each.get('name', '')
-                score = anilist_matcher.match_score(t_name)
+                score, matched_term = anilist_matcher.match_details(t_name)
                 if score < anilist_matcher.threshold_pct:
                     logger.debug("AniList SKIP (%.1f%% < %.1f%%): %s", score, anilist_matcher.threshold_pct, t_name)
                     with out_lock:
                         seen.add(key)
                     return
-                logger.debug("AniList MATCH (%.1f%%): %s", score, t_name)
+                logger.debug("AniList MATCH (%.1f%% via '%s'): %s", score, matched_term, t_name)
             with out_lock:
                 if key in seen or state['pipe_closed']:
                     return

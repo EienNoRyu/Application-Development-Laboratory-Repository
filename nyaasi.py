@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.2
+#VERSION: 3.3
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -263,7 +263,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.2"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.3"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -1514,6 +1514,14 @@ class AniListTitleMatcher(object):
                         if len(variant) <= 3:
                             if _is_valid_short_latin_term(variant):
                                 _merge_seasons(self._latin_short, variant, eff_seasons)
+                        elif " " not in variant:
+                            # Single-word Latin titles (e.g. 'Another', 'Monster', 'Orange', 'Gate')
+                            # must match ONLY by exact full head/segment equality, NEVER as a loose
+                            # substring inside unrelated multi-word titles like '... in Another World'.
+                            is_new = variant not in self._latin_short
+                            _merge_seasons(self._latin_short, variant, eff_seasons)
+                            if is_new:
+                                self._fuzzy_latin.append(variant)
                         else:
                             is_new = variant not in self._latin_terms
                             _merge_seasons(self._latin_terms, variant, eff_seasons)
@@ -1621,7 +1629,7 @@ class AniListTitleMatcher(object):
                 return 100.0, self._format_label(variant)
         for seg in segments:
             if seg in self._latin_short and self._season_compatible(torrent_season, self._latin_short[seg]):
-                return 100.0, self._format_label(seg, "short")
+                return 100.0, self._format_label(seg, "exact-word")
         for seg in segments:
             if seg in self._prefix_exact and self._season_compatible(torrent_season, self._prefix_exact[seg]):
                 return 100.0, self._format_label(seg, "prefix")
@@ -1648,7 +1656,7 @@ class AniListTitleMatcher(object):
             for rseg in romaji_segments:
                 if rseg in self._fuzzy_romaji_map:
                     orig_var = self._fuzzy_romaji_map[rseg]
-                    if self._season_compatible(torrent_season, self._latin_terms.get(orig_var)):
+                    if self._season_compatible(torrent_season, (self._latin_terms.get(orig_var) if orig_var in self._latin_terms else self._latin_short.get(orig_var))):
                         return 100.0, self._format_label(orig_var, "romaji")
                 if rseg in self._prefix_romaji_exact:
                     pre, seasons = self._prefix_romaji_exact[rseg]
@@ -1659,7 +1667,7 @@ class AniListTitleMatcher(object):
                     continue
                 for rvar in self._fuzzy_romaji:
                     orig_var = self._fuzzy_romaji_map.get(rvar, rvar)
-                    if not self._season_compatible(torrent_season, self._latin_terms.get(orig_var)):
+                    if not self._season_compatible(torrent_season, (self._latin_terms.get(orig_var) if orig_var in self._latin_terms else self._latin_short.get(orig_var))):
                         continue
                     pct = _fuzzy_similarity_pct(rvar, rseg, self.min_ratio)
                     if pct > best_pct:
@@ -1684,7 +1692,7 @@ class AniListTitleMatcher(object):
                             return best_pct, best_term
             else:
                 for lvar in self._fuzzy_latin:
-                    if not self._season_compatible(torrent_season, self._latin_terms.get(lvar)):
+                    if not self._season_compatible(torrent_season, (self._latin_terms.get(lvar) if lvar in self._latin_terms else self._latin_short.get(lvar))):
                         continue
                     pct = _fuzzy_similarity_pct(lvar, seg, self.min_ratio)
                     if pct > best_pct:

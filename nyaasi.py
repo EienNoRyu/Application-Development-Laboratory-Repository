@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-#VERSION: 3.3
+#VERSION: 3.4
 #AUTHORS: Joost Bremmer (toost.b@gmail.com)
 #
 #  This program is free software: you can redistribute it and/or modify
@@ -263,7 +263,7 @@ _ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 _ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 _ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 _ANILIST_DEV_SETTINGS_URL = "https://anilist.co/settings/developer"
-_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.3"
+_ANILIST_USER_AGENT = "nyaasi-qbt-plugin/3.4"
 
 _AL_RE = re.compile(r'(?:^|\s)-al(?=\s|$)', re.IGNORECASE)
 
@@ -2008,6 +2008,8 @@ class nyaasi(object):
             self.results = res
             self.curr = None
             self.td_counter = -1
+            self._in_title_a = False
+            self._title_chunks = []
 
         def handle_starttag(self, tag, attr):
             """Tell the parser what to do with which tags."""
@@ -2019,8 +2021,14 @@ class nyaasi(object):
                 logger.trace("Extracted raw epoch data-timestamp: %s", self.curr['pub_date'])
 
         def handle_endtag(self, tag):
-            """Handle the closing of table cells."""
-            if tag == 'td':
+            """Handle the closing of anchor and table cell tags."""
+            if tag == 'a' and self._in_title_a:
+                self._in_title_a = False
+                inner_title = " ".join("".join(self._title_chunks).split()).strip()
+                self._title_chunks = []
+                if self.curr and inner_title and len(inner_title) > len(self.curr.get('name') or ''):
+                    self.curr['name'] = inner_title
+            elif tag == 'td':
                 self.start_td()
 
         def start_a(self, attr):
@@ -2034,6 +2042,8 @@ class nyaasi(object):
                 if not self.curr:
                     hit['engine_url'] = self.engine_url
                     self.curr = hit
+                    self._in_title_a = True
+                    self._title_chunks = []
                 logger.trace("Parser matched release view node: name='%s'", params['title'])
             elif 'href' in params and self.curr:
                 if not params['href'].startswith("magnet:?") and \
@@ -2075,6 +2085,9 @@ class nyaasi(object):
 
         def handle_data(self, data):
             """Extract data about the torrent."""
+            if self._in_title_a:
+                self._title_chunks.append(data)
+                return
             if self.td_counter > 0 and self.td_counter <= 5:
                 stripped_data = data.strip()
                 logger.trace("Parser payload data extraction: td_counter=%d, string='%s'", self.td_counter, stripped_data)
@@ -2190,6 +2203,8 @@ class nyaasi(object):
                             item['pub_date'] = real_ts - time.localtime(real_ts).tm_gmtoff
                         except (AttributeError, OverflowError, OSError, ValueError):
                             pass
+                if isinstance(item.get('name'), str) and '|' in item['name']:
+                    item['name'] = item['name'].replace('|', ' ')
                 try:
                     prettyPrinter(item)
                     state['shown'] += 1

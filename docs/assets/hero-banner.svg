@@ -41,7 +41,7 @@
   <circle cx="58" cy="56" r="5" fill="#06B6D4" class="pulse"/>
   <text x="74" y="61" fill="#06B6D4" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="13" font-weight="700" letter-spacing="2">SHINRABANSHOUNORYUUSHIN</text>
   <text x="54" y="128" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="44" font-weight="800">Dev Lab</text>
-  <text x="54" y="168" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="19" font-weight="500">Isolated per-branch sandbox for desktop tools & plugins.</text>
+  <text x="54" y="168" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="19" font-weight="500">Isolated per-branch sandbox for desktop tools &amp; plugins.</text>
   <rect x="54" y="198" width="660" height="40" rx="10" fill="#0f172a" stroke="#06B6D4" stroke-opacity="0.4" stroke-width="1"/>
   <text x="72" y="224" fill="#e2e8f0" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="15" font-weight="600">$ git checkout qbittorrent-nyaasi-anilist</text>
 </svg>

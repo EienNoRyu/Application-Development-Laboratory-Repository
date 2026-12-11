@@ -1,0 +1,10 @@
+{
+	"folders": [
+		{
+			"path": "../Projects/python-instant-replay"
+		}
+	],
+	"settings": {
+		"discord.enabled": true
+	}
+}

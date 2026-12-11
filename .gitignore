@@ -9,3 +9,13 @@ __pycache__/
 lbbdsa_out/
 
 lbbdsa_programmatic_report.json
+
+# Python Instant Replay runtime & local artifacts
+pyir*.log
+pyir.lock
+pyir_config.json
+pyir_ffmpeg_cache.json
+clips_meta.json
+thumbnails/
+Instant Replay/
+github_token*.json

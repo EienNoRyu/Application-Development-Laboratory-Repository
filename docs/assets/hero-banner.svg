@@ -1,33 +1,47 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b1120"/>
-      <stop offset="50%" stop-color="#172554"/>
-      <stop offset="100%" stop-color="#0f172a"/>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#091216"/>
+      <stop offset="100%" stop-color="#0d1117"/>
     </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="50%" stop-color="#818cf8"/>
-      <stop offset="100%" stop-color="#c084fc"/>
+    <linearGradient id="acc" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
     </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.35"/>
-      <stop offset="100%" stop-color="#818cf8" stop-opacity="0"/>
-    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" fill-opacity="0.08"/>
+    </pattern>
+    <style>
+      .sweep { animation: sweep 5.5s ease-in-out infinite; }
+      .pulse { animation: pulse 2.4s ease-in-out infinite; }
+      .orb { animation: orb 7s ease-in-out infinite; }
+      @keyframes sweep {
+        0%, 100% { transform: translateX(-180px); opacity: 0.25; }
+        50% { transform: translateX(920px); opacity: 0.85; }
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 0.45; }
+        50% { opacity: 1; }
+      }
+      @keyframes orb {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-8px); }
+      }
+    </style>
   </defs>
-  <rect width="1200" height="320" rx="18" fill="url(#bg)"/>
-  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#334155" stroke-width="2"/>
-  <circle cx="990" cy="160" r="155" fill="url(#glow)"/>
-  <polygon points="990,72 1066,116 1066,204 990,248 914,204 914,116" fill="#0f172a" stroke="url(#accent)" stroke-width="5"/>
-  <circle cx="990" cy="160" r="32" fill="none" stroke="#38bdf8" stroke-width="6"/>
-  <circle cx="990" cy="160" r="10" fill="#c084fc"/>
-  <text x="64" y="88" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700" letter-spacing="3">CONTROL DIVISION • ISOLATED PER-PROJECT BRANCH LAB • LBBDSA VERIFIED</text>
-  <text x="64" y="150" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="44" font-weight="800">Application Development Laboratory</text>
-  <text x="64" y="194" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="19">Public multi-project engineering laboratory with dedicated branch isolation &amp; Windows VM CI/CD</text>
-  <rect x="64" y="228" width="218" height="36" rx="8" fill="#38bdf8" fill-opacity="0.16" stroke="#38bdf8" stroke-width="1.5"/>
-  <text x="173" y="251" text-anchor="middle" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Dedicated Branch Isolation</text>
-  <rect x="296" y="228" width="212" height="36" rx="8" fill="#818cf8" fill-opacity="0.16" stroke="#818cf8" stroke-width="1.5"/>
-  <text x="402" y="251" text-anchor="middle" fill="#c7d2fe" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Video-First Windows LBBDSA</text>
-  <rect x="522" y="228" width="224" height="36" rx="8" fill="#c084fc" fill-opacity="0.16" stroke="#c084fc" stroke-width="1.5"/>
-  <text x="634" y="251" text-anchor="middle" fill="#e9d5ff" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Hybrid Live Version Diffs</text>
+  <rect width="1200" height="280" rx="18" fill="url(#bg)" stroke="#06B6D4" stroke-opacity="0.32" stroke-width="1.5"/>
+  <rect width="1200" height="280" rx="18" fill="url(#grid)"/>
+  <rect x="0" y="0" width="320" height="3" fill="url(#acc)" class="sweep"/>
+  <g class="orb">
+    <circle cx="1060" cy="140" r="88" fill="#06B6D4" fill-opacity="0.09"/>
+    <circle cx="1060" cy="140" r="54" fill="none" stroke="#06B6D4" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="10 8"/>
+    <circle cx="1060" cy="140" r="18" fill="#06B6D4" class="pulse"/>
+  </g>
+  <circle cx="58" cy="56" r="5" fill="#06B6D4" class="pulse"/>
+  <text x="74" y="61" fill="#06B6D4" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="13" font-weight="700" letter-spacing="2">SHINRABANSHOUNORYUUSHIN</text>
+  <text x="54" y="128" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="44" font-weight="800">Dev Lab</text>
+  <text x="54" y="168" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="19" font-weight="500">Isolated per-branch sandbox for desktop tools & plugins.</text>
+  <rect x="54" y="198" width="660" height="40" rx="10" fill="#0f172a" stroke="#06B6D4" stroke-opacity="0.4" stroke-width="1"/>
+  <text x="72" y="224" fill="#e2e8f0" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="15" font-weight="600">$ git checkout qbittorrent-nyaasi-anilist</text>
 </svg>

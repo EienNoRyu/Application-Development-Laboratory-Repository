@@ -21,5 +21,6 @@ Every public laboratory project lives exclusively on its own dedicated branch (z
 | Project | Dedicated Branch | Contents | Latest Verification |
 |---|---|---|---|
 | **qBittorrent Nyaa.si + AniList Plugin (`nyaasi.py` v4.1 + `NyaasiControlCenter.exe`)** | [`qbittorrent-nyaasi-anilist`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/qbittorrent-nyaasi-anilist) | `apps/qbittorrent-nyaasi-anilist/` (`nyaasi.py`, native Win32 WebView2 Control Center, LBBDSA scripts, sanitized test data) | [Release v4.1-lbbdsa-verified](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/tag/v4.1-lbbdsa-verified) |
+| **Python Instant Replay (Legacy PySide6 Archive)** | [`python-instant-replay`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/python-instant-replay) | `apps/python-instant-replay/` (PySide6 GUI, FFmpeg ring buffer, overlays, `extras/`, `previous_version/` v2–v4.2) | Legacy archive (superseded by [Windows-Instant-Replay](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay)) |
 
 > **Note:** `Master` holds only the shared repository hub (`README.md`, `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, Issue/PR templates, and GitHub Actions workflow dispatchers).

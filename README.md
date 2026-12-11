@@ -1,48 +1,44 @@
-# Application-Development-Laboratory-Repository
+<div align="center">
+  <img src="docs/assets/hero-banner.svg" alt="qBittorrent Nyaa.si + AniList" width="100%" />
+  <br /><br />
+  <a href="https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/latest"><img src="https://img.shields.io/github/v/release/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository?style=flat-square&color=06B6D4" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square" alt="Python" />
+  <img src="https://img.shields.io/badge/GUI_Host-C%2B%2B20_WebView2_(294_KB)-06B6D4?style=flat-square" alt="Control Center" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository?style=flat-square" alt="License" /></a>
+  <br /><br />
+  <p><b>Nyaa.si search plugin for qBittorrent with live AniList scoring, fuzzy romaji/English matching, and a 294 KB native Control Center.</b></p>
+  <p><a href="https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/latest">Download v4.1</a> · <a href="https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/download/v4.1-lbbdsa-verified/qbt_lbbdsa_gui_recording.mp4">Watch Full MP4 Recording</a> · <a href="https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/qbittorrent-nyaasi-anilist">Old Versions</a></p>
+</div>
 
-![Scope](https://img.shields.io/badge/scope-Multi--App%20Dev%20%26%20Testing%20Lab-6f42c1?style=for-the-badge)
-![Runners](https://img.shields.io/badge/CI%2FCD-Windows%20%26%20Linux%20VMs-0078d4?style=for-the-badge)
-![Methodology](https://img.shields.io/badge/audit-LBBDSA%20(Programmatic%20%2B%20Visual)-2ea44f?style=for-the-badge)
-![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=for-the-badge)
-![qBittorrent LBBDSA](https://img.shields.io/github/actions/workflow/status/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/qbt_windows_lbbdsa.yml?branch=Master&label=qBittorrent%20VM%20LBBDSA&style=for-the-badge)
+<div align="center">
+  <img src="docs/assets/demo.gif" alt="qBittorrent Nyaa.si + AniList Live Demo" width="88%" />
+</div>
 
-A centralized, general-purpose **Application Development Laboratory** for prototyping, testing, and verifying tools, plugins, scripts, and applications in development that do not belong to a standalone single-purpose repository — powered by automated **Windows & Linux VM CI/CD** and **LBBDSA** (Loop-Based Biphasic Dual-System Audit).
+## What It Does
 
-## Lab Architecture
+- **Direct qBittorrent Integration (`nyaasi.py` v4.1):** Searches Nyaa.si directly inside qBittorrent's Search tab with date-range bisection, season/episode normalization, and AniList score/status enrichment.
+- **Native Control Center (`NyaasiControlCenter.exe`, `294 KB`):** Standalone C++20 Win32 + OS WebView2 desktop companion for configuring AniList filters, running matcher diagnostics, and reading centralized logs.
+- **Live Video Recording:** Full unedited Windows VM walkthrough available as [`qbt_lbbdsa_gui_recording.mp4`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/download/v4.1-lbbdsa-verified/qbt_lbbdsa_gui_recording.mp4).
 
-```mermaid
-flowchart TB
-    ROOT["Application-Development-Laboratory-Repository (Master)"] --> APPS["apps/ (Isolated App Modules)"]
-    ROOT --> WF[".github/workflows/ (Path-Scoped CI/CD)"]
-    APPS --> MOD1["apps/qbittorrent-nyaasi-anilist/"]
-    APPS --> MODN["apps/<future-app-in-dev>/"]
-    WF --> VM["GitHub Actions Windows / Linux VM Runners"]
-    VM --> PROG["Programmatic Verification Suite"]
-    VM --> GUI["Live GUI Capture + Process-Tree Teardown"]
-    PROG & GUI --> CACHE["Permanent Cache & Artifact Branches"]
-    CACHE --> B1["<app>-install-cache"]
-    CACHE --> B2["<app>-settings-cache"]
-    CACHE --> B3["<app>-lbbdsa-logs"]
-```
+## Quick Install
 
-## Active Development & Test Modules
+1. Download `nyaasi_anilist_plugin_v4_1.zip` from the [latest release](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/latest).
+2. In qBittorrent, open **Search → Search plugins → Install a new one → Local file** and pick `nyaasi.py`.
+3. Launch `NyaasiControlCenter.exe` to customize AniList display, filters, and test queries.
 
-| Module Path | Description | Workflow | Permanent Cache Branches |
-| :--- | :--- | :--- | :--- |
-| [`apps/qbittorrent-nyaasi-anilist/`](apps/qbittorrent-nyaasi-anilist/) | Nyaa.si + AniList qBittorrent search plugin (`v3.5`, single-word exact-match & 3-edge-case hardened matcher) | `qbt_windows_lbbdsa.yml` | `qbt-install-cache`, `qbt-settings-cache`, `qbt-lbbdsa-logs` |
+## Screenshots
 
-## Branch & Cache Conventions
+| qBittorrent Search Results | Control Center Overview |
+| :---: | :---: |
+| ![qBittorrent Search](docs/assets/screenshots/01_qbt_search_results.png) | ![Overview](docs/assets/screenshots/02_control_center_overview.png) |
+| **AniList & Search Settings** | **Matcher Doctor & Tester** |
+| ![Settings](docs/assets/screenshots/03_anilist_settings.png) | ![Doctor](docs/assets/screenshots/04_matcher_doctor.png) |
 
-- **`Master`** — Clean source code, per-app isolated directories under `apps/<app-slug>/`, and path-scoped GitHub Actions workflows.
-- **`<app>-install-cache`** — Permanent archived portable tool/runtime installations so VM runs skip slow re-installs.
-- **`<app>-settings-cache`** — Permanent archived portable settings, configs, and anonymized test caches (strictly zero credentials).
-- **`<app>-lbbdsa-logs`** — Permanent archived LBBDSA programmatic JSON reports, runtime logs, and live GUI verification screenshots.
+## Key Files on This Branch
 
-## Security & VM Hygiene
-
-- Personal tokens, OAuth credentials (`nyaasi_anilist_auth.json`, `github_token*.json`, `.env`), and private keys are strictly excluded via `.gitignore`.
-- Every Windows/Linux VM GUI test runs against isolated/anonymized configs and executes strict process-tree teardown (`taskkill /F /T` / `SIGKILL`) before shutting down. See [SECURITY.md](SECURITY.md).
-
-## License
-
-Licensed under the [GNU General Public License v3.0](LICENSE) unless noted otherwise inside an individual `apps/<app-slug>/` module.
+| Path | Role |
+| --- | --- |
+| `apps/qbittorrent-nyaasi-anilist/nyaasi.py` | qBittorrent search plugin (`v4.1`) |
+| `apps/qbittorrent-nyaasi-anilist/gui_host/NyaasiControlCenter.cpp` | Native C++20 WebView2 desktop host |
+| `apps/qbittorrent-nyaasi-anilist/scripts/verify_matching_suite.py` | Automated AniList title-matching test suite |
+| `apps/qbittorrent-nyaasi-anilist/BUILD.md` | MinGW/MSVC build instructions |

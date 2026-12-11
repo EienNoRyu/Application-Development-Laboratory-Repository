@@ -1,25 +1,27 @@
 <div align="center">
-
-<img src="docs/assets/hero-banner.svg" alt="Application Development Laboratory Banner" width="100%"/>
-
+  <img src="docs/assets/hero-banner.svg" alt="Python Instant Replay (Archived Prototype)" width="100%" />
+  <br /><br />
+  <img src="https://img.shields.io/badge/Status-Archived_Prototype-64748B?style=flat-square" alt="Archived" />
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square" alt="Python" />
+  <a href="https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay"><img src="https://img.shields.io/badge/Successor-C%2B%2B23_Windows_Instant_Replay-FF2E63?style=flat-square" alt="C++23 Successor" /></a>
+  <br /><br />
+  <p><b>Legacy Python 3 prototype of Windows Instant Replay (v2–v4.2). Active development moved to the native C++23 rewrite.</b></p>
+  <p><a href="https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay">Go to C++23 Edition</a> · <a href="https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/python-instant-replay">Archived Snapshots (v2–v4.2)</a></p>
 </div>
 
-# Application-Development-Laboratory-Repository
+> [!NOTE]
+> This branch preserves the original Python implementation for reference. For daily use on Windows (`2.1 MB` idle RAM, native COM WASAPI loopback, zero Python runtime overhead), use **[Windows-Instant-Replay (C++23)](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay)**.
 
-[![Scope](https://img.shields.io/badge/SCOPE-MULTI--APP%20DEV%20%26%20TESTING%20LAB-6366f1?style=for-the-badge)](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository)
-[![CI/CD](https://img.shields.io/badge/CI%2FCD-WINDOWS%20%26%20LINUX%20VMS-0ea5e9?style=for-the-badge)](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/actions)
-[![Audit](https://img.shields.io/badge/AUDIT-LBBDSA%20(PROGRAMMATIC%20%2B%20VISUAL)-10b981?style=for-the-badge)](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/issues)
-[![License](https://img.shields.io/badge/LICENSE-GPL--3.0-2563eb?style=for-the-badge)](LICENSE)
-[![qBittorrent VM LBBDSA](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/actions/workflows/qbt_windows_lbbdsa.yml/badge.svg)](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/actions/workflows/qbt_windows_lbbdsa.yml)
+## What's on This Branch
 
-A centralized, general-purpose **Application Development Laboratory** for prototyping, testing, and LBBDSA-verifying standalone tools, plugins, scripts, and uncategorized applications on automated Windows & Linux GitHub Actions VMs.
+| Path | Description |
+| --- | --- |
+| `apps/python-instant-replay/` | Final Python v4.x source tree, hotkeys, and FFmpeg pipeline |
+| `apps/python-instant-replay/INSTALL.md` | Python environment & FFmpeg setup notes |
+| `apps/python-instant-replay/USAGE.md` | Hotkeys, ring buffer settings, and CLI flags |
+| `apps/python-instant-replay/build_nuitka.bat` | Nuitka standalone compilation script |
+| `apps/python-instant-replay/build_pyinstaller.bat` | PyInstaller packaging script |
 
-## Strictly Isolated Per-Project Branches
+## Historical Snapshots
 
-Every public laboratory project lives exclusively on its own dedicated branch (zero cross-project files mixed on `Master` or across project branches):
-
-| Project | Dedicated Branch | Contents | Latest Verification |
-|---|---|---|---|
-| **qBittorrent Nyaa.si + AniList Plugin (`nyaasi.py` v4.1 + `NyaasiControlCenter.exe`)** | [`qbittorrent-nyaasi-anilist`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/qbittorrent-nyaasi-anilist) | `apps/qbittorrent-nyaasi-anilist/` (`nyaasi.py`, native Win32 WebView2 Control Center, LBBDSA scripts, sanitized test data) | [Release v4.1-lbbdsa-verified](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/tag/v4.1-lbbdsa-verified) |
-
-> **Note:** `Master` holds only the shared repository hub (`README.md`, `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, Issue/PR templates, and GitHub Actions workflow dispatchers).
+All superseded Python builds (`python-v2` through `python-v4.2`) are archived under [`old-versions/python-instant-replay/`](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/old-versions/python-instant-replay).

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/hero-banner.svg" alt="Python Instant Replay (Archived Prototype)" width="100%" />
+  <img src="docs/assets/hero-banner.webp" alt="Python Instant Replay (Archived Prototype)" width="100%" />
   <br /><br />
   <img src="https://img.shields.io/badge/Status-Archived_Prototype-64748B?style=flat-square" alt="Archived" />
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square" alt="Python" />

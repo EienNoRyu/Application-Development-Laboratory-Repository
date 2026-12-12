@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/hero-banner.svg" alt="qBittorrent Nyaa.si + AniList" width="100%" />
+  <img src="docs/assets/hero-banner.webp" alt="qBittorrent Nyaa.si + AniList" width="100%" />
   <br /><br />
   <a href="https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/releases/latest"><img src="https://img.shields.io/github/v/release/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository?style=flat-square&color=06B6D4" alt="Release" /></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square" alt="Python" />
